@@ -10,10 +10,6 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import type { CommunicationChannel, CommunicationTriggerType, Customer, Order, Tenant } from "@/types/database";
 
-function formatLabel(value: string) {
-  return value.replaceAll("_", " ");
-}
-
 export function OrderMessageDialog({
   channel,
   customer,
@@ -40,14 +36,16 @@ export function OrderMessageDialog({
   const bodyText = renderTemplate(template.bodyText, variables);
   const recipientValue = channel === "whatsapp" ? recipient.recipientPhone : recipient.recipientEmail;
   const isContactMissing = !recipientValue;
+  const purpose = triggerType === "manual_tracking_link" ? "tracking link" : "payment reminder";
+  const channelLabel = channel === "whatsapp" ? "WhatsApp" : "Email";
 
   return (
     <Dialog
-      title={`Queue ${formatLabel(triggerType)}`}
+      title={`Queue ${purpose}`}
       description="This creates a dry-run message record only. It will not contact the customer yet."
       trigger={
         <span className="inline-flex h-9 items-center rounded-md border bg-background px-3 text-sm font-medium hover:bg-accent">
-          {channel === "whatsapp" ? "WhatsApp" : "Email"}
+          {channelLabel === "Email" ? `Email ${purpose}` : `${purpose[0].toUpperCase()}${purpose.slice(1)} via WhatsApp`}
         </span>
       }
     >

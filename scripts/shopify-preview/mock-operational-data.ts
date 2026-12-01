@@ -51,12 +51,24 @@ export async function getProductionPageData() {
 
 export async function getOrderDetailPageData(orderId: string) {
   const isShopify = orderId.endsWith("order") && orderId !== "local-order" && orderId !== "paid-order";
-  const sale = orderId === "paid-order" ? { ...order, amount_paid: order.total_amount, payment_status: "paid" } : isShopify ? imported : order;
-  return { context, order: sale, customer: buyer, items: [isShopify ? pants : line], payments: [], itemTypes: [itemType],
-    workflows: [workflow], paymentModes: [], workflowInstances: [], workflowStages: [], stageInstances: [], stageMasters: [stage],
-    workLogs: [], workers: [], workerWorkgroups: [], stageWorkgroups: [], workgroups: [], contributionRules: [],
+  const localSale = { ...order, promised_delivery_date: null };
+  const sale = orderId === "paid-order" ? { ...order, amount_paid: order.total_amount, payment_status: "paid" } : isShopify ? imported : localSale;
+  const item = isShopify ? pants : { ...line, customer_measurement_id: measurement.id };
+  const mode = { id: "upi", name: "UPI", is_active: true };
+  const payments = isShopify ? [] : [{ id: "receipt", amount: sale.amount_paid, payment_date: "2026-12-01", payment_mode_id: mode.id }];
+  const design = { ...stage, id: "design", name: "Design" };
+  const iteration = await getProductionItemPageData("running");
+  const cutting = { ...iteration.stageInstances[0], order_item_id: item.id, sequence_number: 2 };
+  const stages = [{ ...cutting, id: "design-row", stage_master_id: design.id, sequence_number: 1, status: "completed", completed_at: timestamp }, cutting];
+  return { context, order: sale, customer: buyer, items: [item], payments, itemTypes: [itemType],
+    workflows: [workflow], paymentModes: [mode], workflowInstances: [{ ...iteration.workflowInstance, order_item_id: item.id }],
+    workflowStages: [], stageInstances: stages, stageMasters: [design, stage],
+    workLogs: [{ id: "active-log", order_item_id: item.id, stage_instance_id: cutting.id, worker_id: worker.id, status: "in_progress", started_at: timestamp }],
+    workers: [worker], workerWorkgroups: [], stageWorkgroups: [], workgroups: [], contributionRules: [],
     contributionCorrections: [], itemHistory: [], customerStatuses: [], customerOrders: [], customerOrderItems: [],
-    customerMeasurements: [], measurementFields: [], orderItemAttachments: [], orderMessages: [], standardSizes: [],
+    customerMeasurements: [measurement], measurementFields: [], orderItemAttachments: [], standardSizes: [],
+    orderMessages: isShopify ? [] : [{ id: "queued-link", trigger_type: "manual_tracking_link", status: "queued", channel: "email",
+      recipient_email: "preview@example.invalid", created_at: timestamp, body_text: "Fictional tracking link." }],
     shopifySummary: isShopify ? { held: orderId === "held-order" } : null,
     shopifyPayment: isShopify ? { ...sourcePayment, productionHeld: orderId === "held-order" } : null };
 }

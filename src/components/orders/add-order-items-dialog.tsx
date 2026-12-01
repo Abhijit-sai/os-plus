@@ -27,8 +27,8 @@ const initialState: FormActionState = {
 
 function AddItemsTrigger() {
   return (
-    <span className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90">
-      <Plus className="h-4 w-4" />
+    <span className="inline-flex h-10 items-center justify-center gap-2 rounded-md border bg-background px-4 text-sm font-medium hover:bg-accent">
+      <Plus className="size-4" aria-hidden="true" />
       Add items
     </span>
   );
@@ -121,7 +121,7 @@ export function AddOrderItemsDialog({
 
   if (blockedReason) {
     return (
-      <Button type="button" disabled title={blockedReason} className="gap-2">
+      <Button type="button" variant="outline" disabled title={blockedReason} className="gap-2">
         <Plus className="h-4 w-4" />
         Add items
         <span className="sr-only">{blockedReason}</span>

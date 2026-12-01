@@ -28,6 +28,10 @@ import { Dialog } from "@/components/ui/dialog";
 import { Separator } from "@/components/ui/separator";
 import type { GstTreatment, ItemTypeMeasurementField } from "@/types/database";
 
+const orderDateFormatter = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric", month: "short", year: "numeric", timeZone: "UTC"
+});
+
 const gstTreatmentLabels: Record<GstTreatment, string> = {
   exempt_or_nil: "Exempt / nil rated",
   non_gst: "Non-GST supply",
@@ -87,6 +91,12 @@ function formatMeasurementEntries({
 
 function StageStatusIndicator({ status }: { status: string }) {
   return <StatusBadge value={status} />;
+}
+
+function messagePurpose(triggerType: string | null) {
+  if (triggerType === "manual_tracking_link") return "Tracking link";
+  if (triggerType === "manual_payment_reminder") return "Payment reminder";
+  return triggerType?.replaceAll("_", " ") ?? "Manual message";
 }
 
 export default async function OrderDetailPage({
@@ -191,16 +201,15 @@ export default async function OrderDetailPage({
   const isShopify = order.source === "shopify";
   const reference = order.reference_order_id?.trim();
   const deliveredBy = order.promised_delivery_date;
-  const promisedDate = deliveredBy
-    ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(deliveredBy))
-    : null;
+  const promisedDate = deliveredBy ? orderDateFormatter.format(new Date(deliveredBy)) : null;
   const canManageOrders = hasPermission(context.membership.role, "orders:manage");
   const canManageProduction = hasPermission(context.membership.role, "production:manage");
   const canAssignDelivery = isShopify && !order.delivery_type && shopifySummary?.held === false &&
     order.order_status !== "cancelled" && canManageOrders;
   const outstandingAmount = localOrderReceivable(order);
   const trackingPath = `/track/${order.tracking_token}`;
-  const trackingUrl = trackingPath;
+  const latestPayment = !isShopify ? payments[0] : undefined;
+  const latestMessage = !isShopify ? orderMessages[0] : undefined;
   const effectivelyDeliveredItemIds = new Set(
     items
       // Delivery is recorded by the workflow transition, never inferred from editable stage names.
@@ -236,9 +245,12 @@ export default async function OrderDetailPage({
 
   return (
     <div className="space-y-6">
+      <Link href="/orders" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground">
+        <span aria-hidden="true">←</span> Orders
+      </Link>
       <PageHeader
         title={isShopify && reference ? "Shopify order " + reference : order.order_number}
-        description={[customer?.name, isShopify ? order.order_number : order.source.replaceAll("_", " ")].filter(Boolean).join(" · ")}
+        className="md:flex-col xl:flex-row"
         actions={
           <>
             {!isShopify && canManageOrders ? <><AddOrderItemsDialog
@@ -261,12 +273,6 @@ export default async function OrderDetailPage({
               standardSizes={standardSizes}
             />
             </> : null}
-            {!isShopify ? <Button asChild variant="outline">
-              <Link href={trackingPath}>Open tracking</Link>
-            </Button> : null}
-            <Button asChild variant="outline">
-              <Link href="/orders">Back to orders</Link>
-            </Button>
           </>
         }
       />
@@ -275,13 +281,17 @@ export default async function OrderDetailPage({
         <p className="mt-1 text-muted-foreground">Shopify source changes require an owner decision. Existing assignments and history are preserved; new starts and completions are blocked.</p>
       </div> : null}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3 text-sm">
-        {reference && <p className="break-words"><span className="text-muted-foreground">Reference ID</span> <span className="font-medium">{reference}</span></p>}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <CustomerContextSheet customer={customer} measurements={customerMeasurements} orders={customerOrders} orderItems={customerOrderItems} currentOrderId={order.id} />
+          <span className="text-muted-foreground">{isShopify ? order.order_number : order.source.replaceAll("_", " ")}</span>
+        </div>
+        {reference && !isShopify && <p className="min-w-0 break-words"><span className="text-muted-foreground">Reference ID</span> <span className="font-medium">{reference}</span></p>}
         <StatusBadge value={displayOrderStatus} />
-        {fulfillmentLabel !== displayOrderStatus && <StatusBadge value={fulfillmentLabel} />}
-        <CustomerContextSheet customer={customer} measurements={customerMeasurements} orders={customerOrders} orderItems={customerOrderItems} currentOrderId={order.id} />
+        {fulfillmentLabel === "production_complete" && <StatusBadge value={fulfillmentLabel} />}
+        {!promisedDate && <Badge variant="warning">Promised date not set</Badge>}
       </div>
 
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
+      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_19rem]">
         <div className="min-w-0 space-y-6">
           <section aria-labelledby="order-garments" className="space-y-3">
             <h2 id="order-garments" className="text-lg font-semibold">Garments</h2>
@@ -312,6 +322,14 @@ export default async function OrderDetailPage({
                   : workflowComplete ? "Completed" : effectiveItemStatus === "not_started" ? "Not started" : "No active stage";
                 const linkedMeasurement = item.customer_measurement_id ? customerMeasurementById.get(item.customer_measurement_id) : null;
                 const linkedStandardSize = item.standard_size_id ? standardSizeById.get(item.standard_size_id) : null;
+                const fitReference = linkedStandardSize
+                  ? `${linkedStandardSize.size_label} standard size`
+                  : linkedMeasurement
+                    ? linkedMeasurement.reference_name?.trim() ||
+                      (linkedMeasurement.item_type_id && itemTypeById.get(linkedMeasurement.item_type_id)?.name) ||
+                      "Saved measurements"
+                    : null;
+                const attachments = attachmentsByItemId.get(item.id) ?? [];
                 const linkedMeasurementEntries = linkedMeasurement ? getMeasurementEntries(linkedMeasurement.measurement_data_json) : [];
                 const linkedStandardSizeEntries = linkedStandardSize ? getMeasurementEntries(linkedStandardSize.measurement_data_json) : [];
                 const linkedMeasurementStandards = linkedMeasurement?.item_type_id
@@ -335,8 +353,8 @@ export default async function OrderDetailPage({
 
                 return (
                   <div key={item.id} className="min-w-0 py-4">
-                    <div className="flex flex-col justify-between gap-2 md:flex-row md:items-start">
-                      <div>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
                         <p className="break-words font-medium">{item.name} × {item.quantity}</p>
                         <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
                           <ItemTypeIcon
@@ -350,12 +368,15 @@ export default async function OrderDetailPage({
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge value={effectiveItemStatus} />
+                      <StatusBadge value={currentStage?.status ?? effectiveItemStatus} />
                       </div>
                     </div>
                     {item.description && <p className="mt-2 break-words text-sm text-muted-foreground">{item.description}</p>}
-                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-                      <p className="text-sm text-muted-foreground">{internalStageLabel}</p>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-1 text-sm">
+                        <p className="font-medium">{internalStageLabel}</p>
+                        {currentStage && <p className="break-words text-muted-foreground">{activeWorker?.name ?? "Unassigned"}</p>}
+                      </div>
                       {itemStages.length > 0 && (
                             <Dialog
                               title={`${item.name} workflow`}
@@ -396,6 +417,20 @@ export default async function OrderDetailPage({
                             </Dialog>
                       )}
                     </div>
+                    {itemStages.length > 0 && (
+                      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+                          <div className="h-full rounded-full bg-primary" style={{ width: `${stageProgress}%` }} />
+                        </div>
+                        <span className="text-xs text-muted-foreground">{completedStageCount}/{itemStages.length} stages complete</span>
+                      </div>
+                    )}
+                    {(fitReference || attachments.length > 0) && (
+                      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        {fitReference && <p className="min-w-0 break-words"><span className="font-medium text-foreground">Fit reference</span> · {fitReference}</p>}
+                        {attachments.length > 0 && <p>{attachments.length} {attachments.length === 1 ? "attachment" : "attachments"}</p>}
+                      </div>
+                    )}
                     <details className="mt-2">
                       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Garment details</summary>
                     <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
@@ -418,17 +453,6 @@ export default async function OrderDetailPage({
                         <p className="text-muted-foreground">{item.expected_completion_date ?? "not set"}</p>
                       </div>
                     </div>
-                    <div className="mt-4 space-y-2">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>
-                          {completedStageCount}/{itemStages.length} stages complete
-                        </span>
-                        <span>{stageProgress}%</span>
-                      </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-muted">
-                        <div className="h-full rounded-full bg-primary" style={{ width: `${stageProgress}%` }} />
-                      </div>
-                    </div>
                     <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
                       <p className="text-muted-foreground">Qty {item.quantity}</p>
                       <p className="text-muted-foreground">Final ₹{formatMoney(item.final_price)}</p>
@@ -442,10 +466,7 @@ export default async function OrderDetailPage({
                           <div>
                             <p className="font-medium">Fit reference</p>
                             <p className="text-muted-foreground">
-                              {linkedStandardSize
-                                ? `${linkedStandardSize.size_label} standard size`
-                                : linkedMeasurement?.reference_name ??
-                                  (linkedMeasurement?.item_type_id ? itemTypeById.get(linkedMeasurement.item_type_id)?.name : "General measurement")}
+                              {fitReference}
                             </p>
                           </div>
                           {linkedStandardSize ? (
@@ -472,7 +493,7 @@ export default async function OrderDetailPage({
                     ) : null}
                     <div className="mt-4">
                       <AttachmentPanel
-                        attachments={attachmentsByItemId.get(item.id) ?? []}
+                        attachments={attachments}
                         description="Design references, measurement photos, fabric notes, and item-level files for staff."
                         entityId={item.id}
                         entityType="order_item"
@@ -527,15 +548,28 @@ export default async function OrderDetailPage({
               <p className="break-words text-sm">
                 {order.delivery_type ? <span className="capitalize">{order.delivery_type.replaceAll("_", " ")}</span>
                   : <span className="font-medium text-amber-800 dark:text-amber-300">Not assigned</span>}
-                {promisedDate && <span className="text-muted-foreground"> · Promised {promisedDate}</span>}
+                <span className="text-muted-foreground"> · {promisedDate ? `Promised ${promisedDate}` : "Promised date not set"}</span>
               </p>
               {order.delivery_address && <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{order.delivery_address}</p>}
             </div>
-            {canAssignDelivery && <ShopifyDeliveryAssignment orderId={order.id} />}
+            <div className="flex flex-wrap gap-2">
+              {canAssignDelivery && <ShopifyDeliveryAssignment orderId={order.id} />}
+              {!isShopify && !promisedDate && canManageOrders && !isFullyDelivered && order.order_status !== "cancelled" && (
+                <EditOrderDialog
+                  order={order}
+                  items={items}
+                  itemTypes={itemTypes}
+                  measurements={customerMeasurements}
+                  standardSizes={standardSizes}
+                  entryPoint="promisedDate"
+                />
+              )}
+              {!isShopify && <Button asChild variant="outline"><Link href={trackingPath}>Open tracking</Link></Button>}
+            </div>
           </section>
         </div>
 
-        <aside aria-label="Order summary" className="min-w-0 space-y-4 rounded-md bg-muted/50 p-4 lg:sticky lg:top-24">
+        <aside aria-label="Order summary" className="min-w-0 space-y-4 rounded-md bg-muted/50 p-4 xl:sticky xl:top-24">
           <h2 className="text-lg font-semibold">Order summary</h2>
           <dl className="space-y-2 text-sm tabular-nums">
             {isShopify ? <>
@@ -544,7 +578,10 @@ export default async function OrderDetailPage({
                 <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right font-medium">{shopifyPayment.statusLabel}</dd></div>
               </> : <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right">Unavailable</dd></div>}
             </> : <>
-              <div className="flex justify-between gap-3"><dt>Total</dt><dd>{formatRupees(order.total_amount)}</dd></div>
+              <div className="flex justify-between gap-3"><dt>Subtotal</dt><dd>{formatRupees(order.subtotal)}</dd></div>
+              {order.discount_amount > 0 && <div className="flex justify-between gap-3"><dt>Discount</dt><dd>{formatRupees(order.discount_amount)}</dd></div>}
+              <div className="flex justify-between gap-3"><dt>GST</dt><dd>{formatRupees(order.gst_amount)}</dd></div>
+              <div className="flex justify-between gap-3 border-t pt-2 font-semibold"><dt>Total</dt><dd>{formatRupees(order.total_amount)}</dd></div>
               <div className="flex justify-between gap-3"><dt>Paid</dt><dd>{formatRupees(order.amount_paid)}</dd></div>
               <div className="flex justify-between gap-3 border-t pt-2 font-semibold"><dt>Balance due</dt><dd>{formatRupees(outstandingAmount)}</dd></div>
             </>}
@@ -552,8 +589,17 @@ export default async function OrderDetailPage({
           {!isShopify && canManageOrders && outstandingAmount > 0 && (
             <AddPaymentDialog orderId={order.id} outstandingAmount={outstandingAmount} paymentModes={paymentModes} />
           )}
+          {latestPayment && (
+            <p className="break-words text-xs text-muted-foreground">
+              Last payment · {formatRupees(latestPayment.amount)}
+              {latestPayment.payment_mode_id && paymentModeById.has(latestPayment.payment_mode_id)
+                ? ` via ${paymentModeById.get(latestPayment.payment_mode_id)?.name}`
+                : null}
+              {" · "}{orderDateFormatter.format(new Date(latestPayment.payment_date))}
+            </p>
+          )}
           <details className="border-t">
-            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{isShopify ? "Shopify payment details" : "Payment details and history"}</summary>
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{isShopify ? "Shopify payment details" : "View payment history"}</summary>
             {isShopify ? <ShopifyPaymentPanel payment={shopifyPayment ?? { availability: "unavailable" }} /> : (
             <div className="space-y-4 pb-4 text-sm">
               <div className="grid grid-cols-3 gap-3">
@@ -669,12 +715,17 @@ export default async function OrderDetailPage({
         <ShopifyImportedOrder order={retainedSource} embedded />
       </details>}
       {!isShopify && <details className="border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Customer messages</summary>
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
+          Customer messages
+          {latestMessage && <span className="ml-2 break-words text-xs font-normal text-muted-foreground">
+            {messagePurpose(latestMessage.trigger_type)} · {latestMessage.status.replaceAll("_", " ")}
+          </span>}
+        </summary>
         <Card>
         <CardHeader>
           <div className="flex flex-col justify-between gap-3 md:flex-row md:items-start">
             <div>
-              <CardTitle>Customer messages</CardTitle>
+              <CardTitle>Queue a message</CardTitle>
               <CardDescription>
                 Queue dry-run tracking links and payment reminders. Live WhatsApp/email sending is still disabled.
               </CardDescription>
@@ -685,7 +736,7 @@ export default async function OrderDetailPage({
                 customer={customer}
                 order={order}
                 tenant={context.tenant}
-                trackingUrl={trackingUrl}
+                trackingUrl={trackingPath}
                 triggerType="manual_tracking_link"
               />
               <OrderMessageDialog
@@ -693,7 +744,7 @@ export default async function OrderDetailPage({
                 customer={customer}
                 order={order}
                 tenant={context.tenant}
-                trackingUrl={trackingUrl}
+                trackingUrl={trackingPath}
                 triggerType="manual_tracking_link"
               />
               {outstandingAmount > 0 ? (
@@ -703,7 +754,7 @@ export default async function OrderDetailPage({
                     customer={customer}
                     order={order}
                     tenant={context.tenant}
-                    trackingUrl={trackingUrl}
+                    trackingUrl={trackingPath}
                     triggerType="manual_payment_reminder"
                   />
                   <OrderMessageDialog
@@ -711,7 +762,7 @@ export default async function OrderDetailPage({
                     customer={customer}
                     order={order}
                     tenant={context.tenant}
-                    trackingUrl={trackingUrl}
+                    trackingUrl={trackingPath}
                     triggerType="manual_payment_reminder"
                   />
                 </>
@@ -727,7 +778,7 @@ export default async function OrderDetailPage({
                 {orderMessages.slice(0, 4).map((message) => (
                   <div key={message.id} className="rounded-md border bg-muted/10 p-3 text-sm">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-medium">{message.trigger_type ? message.trigger_type.replaceAll("_", " ") : "manual message"}</p>
+                      <p className="font-medium">{messagePurpose(message.trigger_type)}</p>
                       <Badge variant="neutral">{message.status}</Badge>
                     </div>
                     <p className="mt-1 text-xs text-muted-foreground">

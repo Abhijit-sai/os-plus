@@ -22,6 +22,7 @@ type EditOrderDialogProps = {
   itemTypes: ItemType[];
   measurements: CustomerMeasurement[];
   standardSizes: ItemTypeStandardSize[];
+  entryPoint?: "details" | "promisedDate";
 };
 
 const sourceOptions = [
@@ -88,32 +89,43 @@ function getStandardSizeOptionLabel({
   ].join(" · ");
 }
 
-function ActionTrigger() {
-  return (
-    <span className="inline-flex h-10 items-center justify-center gap-2 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90">
-      <Pencil className="h-4 w-4" />
-      Edit order
-    </span>
-  );
-}
-
 export function EditOrderDialog({
   order,
   items,
   itemTypes,
   measurements,
   standardSizes,
+  entryPoint = "details",
 }: EditOrderDialogProps) {
+  const settingPromisedDate = entryPoint === "promisedDate";
+  const promisedDateId = settingPromisedDate ? "set-promised-date" : "edit-promisedDeliveryDate";
+  const promisedDateField = (
+    <div className="grid gap-2">
+      <Label htmlFor={promisedDateId}>Promised delivery date</Label>
+      <Input
+        id={promisedDateId}
+        name="promisedDeliveryDate"
+        type="date"
+        defaultValue={order.promised_delivery_date ?? ""}
+        required={settingPromisedDate}
+      />
+    </div>
+  );
   const itemTypeById = new Map(
     itemTypes.map((itemType) => [itemType.id, itemType]),
   );
 
   return (
     <Dialog
-      title={`Edit ${order.order_number}`}
-      description="Correct order details and item references. Payments and production history stay separate."
+      title={settingPromisedDate ? "Set promised date" : `Edit ${order.order_number}`}
+      description={settingPromisedDate ? order.order_number : "Correct order details and item references."}
       placement="side"
-      trigger={<ActionTrigger />}
+      trigger={
+        <span className="inline-flex h-10 items-center justify-center gap-2 rounded-md border bg-background px-4 text-sm font-medium hover:bg-accent">
+          {!settingPromisedDate && <Pencil className="size-4" aria-hidden="true" />}
+          {settingPromisedDate ? "Set promised date" : "Edit order"}
+        </span>
+      }
     >
       <div className="space-y-6">
         <form
@@ -129,6 +141,7 @@ export function EditOrderDialog({
             </p>
           </div>
           <div className="grid gap-4 md:grid-cols-2">
+            {settingPromisedDate && promisedDateField}
             <div className="grid gap-2">
               <Label htmlFor="edit-referenceOrderId">Reference order ID</Label>
               <Input
@@ -163,17 +176,7 @@ export function EditOrderDialog({
                 required
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="edit-promisedDeliveryDate">
-                Promised delivery date
-              </Label>
-              <Input
-                id="edit-promisedDeliveryDate"
-                name="promisedDeliveryDate"
-                type="date"
-                defaultValue={order.promised_delivery_date ?? ""}
-              />
-            </div>
+            {!settingPromisedDate && promisedDateField}
             <div className="grid gap-2">
               <Label htmlFor="edit-deliveryType">Delivery type</Label>
               <select
@@ -211,7 +214,7 @@ export function EditOrderDialog({
           <Button type="submit">Save order details</Button>
         </form>
 
-        <div className="space-y-3">
+        {!settingPromisedDate && <div className="space-y-3">
           <div>
             <h3 className="font-medium">Item corrections</h3>
             <p className="text-sm text-muted-foreground">
@@ -384,7 +387,7 @@ export function EditOrderDialog({
               </form>
             );
           })}
-        </div>
+        </div>}
       </div>
     </Dialog>
   );
