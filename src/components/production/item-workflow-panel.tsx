@@ -222,7 +222,7 @@ export function ItemWorkflowPanel({
   variant = "page"
 }: {
   item: OrderItem;
-  order: Pick<Order, "source" | "order_number"> | null;
+  order: Pick<Order, "source" | "order_number" | "reference_order_id"> | null;
   workflow: Workflow | null;
   workflows: Workflow[];
   itemType: ItemType | null;
@@ -268,6 +268,7 @@ export function ItemWorkflowPanel({
     Boolean(workLogs.length);
   const linkedMeasurementEntries = linkedMeasurement ? getMeasurementEntries(linkedMeasurement.measurement_data_json) : [];
   const isShopify = order?.source === "shopify";
+  const referenceOrderId = order?.reference_order_id?.trim();
   const productionHeld = isShopify && shopifySummary?.held !== false;
 
   return (
@@ -275,6 +276,9 @@ export function ItemWorkflowPanel({
       <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
         <div>
           <h2 className={variant === "pane" ? "text-lg font-semibold leading-tight" : "text-2xl font-semibold tracking-tight"}>{item.name}</h2>
+          {referenceOrderId && (
+            <p className="text-sm font-medium [overflow-wrap:anywhere]">Ref {referenceOrderId}</p>
+          )}
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
             <ItemTypeIcon emoji={itemType?.icon_emoji} kind={itemType?.icon_kind} name={itemType?.icon_name} color={itemType?.icon_color} />
             {order?.order_number ?? "Unknown order"} · {itemType?.name ?? "Unknown type"} · {workflow?.name ?? "Unknown workflow"}

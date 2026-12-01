@@ -130,7 +130,7 @@ export function ProductionFilterBar({
           {searchOpen ? (
             <form className="flex min-w-[220px] flex-1 items-center justify-end gap-2 sm:max-w-[460px]">
               <Label htmlFor="q" className="sr-only">
-                Search production
+                Search production by item, order number, reference ID, customer, or stage
               </Label>
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -138,7 +138,7 @@ export function ProductionFilterBar({
                   id="q"
                   name="q"
                   defaultValue={search}
-                  placeholder="Search item, order, customer, stage"
+                  placeholder="Search item, order, reference ID…"
                   className="h-9 pl-9"
                   autoFocus
                 />

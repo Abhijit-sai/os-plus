@@ -69,7 +69,8 @@ test('Orders renders local and Shopify drafts in one ordinary list, with no rele
   const base={order_number:'LOCAL-001',id:'local-order',source:'walk_in',order_status:'confirmed',reference_order_id:'LOCAL-REF',customer_id:'customer',
     delivery_type:'store_pickup',promised_delivery_date:null,payment_status:'unpaid',amount_paid:0,total_amount:100};
   const draft={...base,id:'shopify-draft',order_number:'SHOPIFY-001',source:'shopify',order_status:'draft',reference_order_id:'PT2324',customer_id:null,delivery_type:null};
-  const data={page:1,hasNextPage:true,orders:[base,draft],customers:[{id:'customer',name:'Local customer',phone:null}],orderItems:[],stageInstances:[],search:'',shopifySummaries:[],
+  const withoutReference={...base,id:'no-reference',order_number:'LOCAL-002',reference_order_id:null};
+  const data={page:1,hasNextPage:true,orders:[base,draft,withoutReference],customers:[{id:'customer',name:'Local customer',phone:null}],orderItems:[],stageInstances:[],search:'',shopifySummaries:[],
     shopifyCommercialSummaries:[{orderId:draft.id,reference:'PT2324',customerName:'Imported customer',customerPhone:null,currency:'INR',paymentLabel:'Paid',total:'3902.20',received:'3902.20',itemCount:1}]};
   const {default:Page}=load('../src/app/(tenant)/orders/page.tsx',{
     'next/link':{__esModule:true,default:({children,...props})=>React.createElement('a',props,children)},
@@ -92,8 +93,51 @@ test('Orders renders local and Shopify drafts in one ordinary list, with no rele
   const html=renderToStaticMarkup(await Page({searchParams:Promise.resolve({})}));
   for(const label of ['LOCAL-001','SHOPIFY-001','PT2324','Imported customer','Needs manager setup','Not started · complete order setup','INR','3902.20','Not collected here'])
     assert.ok(html.includes(label),label);
+  assert.match(html, /<span>Order<\/span><span>Reference ID<\/span><span>Customer<\/span>/);
+  assert.match(html, /Reference ID<\/span><p[^>]*>PT2324<\/p>/);
+  assert.match(html, /href="\/orders\/no-reference"[^>]*>.*?Reference ID<\/span><p[^>]*>—<\/p>/);
+  assert.ok(html.includes('Search order, reference ID, customer, or phone'));
   assert.equal((html.match(/href="\/orders\/shopify-draft"/g)??[]).length,1);
   assert.ok(!html.includes('Imported from Shopify'));assert.ok(!html.includes('Production held · owner review'));
   assert.ok(html.includes('value="draft"'));
   assert.ok(html.includes('aria-label="Order pages"'));assert.ok(html.includes('href="/orders?page=2"'));
+});
+
+test('the production list and board find items by Shopify reference or internal order number', async () => {
+  const items = [
+    { id: 'shirt', order_id: 'shopify-order', name: 'Fictional shirt', expected_completion_date: null, item_status: 'pending' },
+    { id: 'pants', order_id: 'local-order', name: 'Fictional pants', expected_completion_date: null, item_status: 'pending' },
+  ];
+  const orders = [
+    { id: 'shopify-order', order_number: 'ORD-0017', reference_order_id: 'PT-4981', source: 'shopify' },
+    { id: 'local-order', order_number: 'ORD-0018', reference_order_id: null, source: 'walk_in' },
+  ];
+  const data = {
+    items, orders, context: { membership: { role: 'manager' } },
+    customers: [], itemTypes: [], workflows: [], workflowStages: [], workflowInstances: [],
+    stageInstances: [], stages: [], workLogs: [], workers: [], shopifySummaries: [],
+  };
+  const noop = () => null;
+  const { default: Page } = load('../src/app/(tenant)/production/page.tsx', {
+    'next/link': { __esModule: true, default: ({ children, ...props }) => React.createElement('a', props, children) },
+    'lucide-react': { AlertCircle: noop, ArrowUpRight: noop, Circle: noop, GitBranch: noop, PlayCircle: noop, UserRound: noop, X: noop },
+    '@/features/production/queries': { getProductionPageData: async () => data },
+    '@/components/design-system/status-badge': { StatusBadge: noop },
+    '@/components/layout/page-header': { PageHeader: noop },
+    '@/components/item-types/item-type-icon': { ItemTypeIcon: noop },
+    '@/components/production/production-filter-bar': { ProductionFilterBar: noop },
+    '@/components/production/item-workflow-panel': { ItemWorkflowPanel: noop },
+    '@/components/ui/button': { Button: noop },
+    '@/components/ui/card': cards,
+  });
+  for (const view of ['list', 'board']) {
+    const render = async (q) => renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ view, q }) }));
+    for (const search of [' pt-4981 ', 'ord-0017']) {
+      const html = await render(search);
+      assert.match(html, /Fictional shirt/);
+      assert.match(html, /Ref PT-4981/);
+      assert.doesNotMatch(html, /Fictional pants/);
+    }
+    assert.match(await render('ord-0018'), /Fictional pants/);
+  }
 });

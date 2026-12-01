@@ -7,18 +7,19 @@ import ts from "typescript";
 const require = createRequire(import.meta.url);
 const tenantId = "tenant-a";
 const items = [{ id: "item-a", order_id: "order-a" }, { id: "item-b", order_id: "order-b" }];
-const orders = [{ id: "order-a", customer_id: "customer-1234", order_number: "ORD-000005" }, { id: "order-b", customer_id: "customer-1235", order_number: "ORD-000012" }];
+const orders = [{ id: "order-a", customer_id: "customer-1234", order_number: "ORD-000005", reference_order_id: "PT4981" }, { id: "order-b", customer_id: "customer-1235", order_number: "ORD-000012", reference_order_id: null }];
 const customers = Array.from({ length: 1235 }, (_, index) => ({ id: `customer-${index + 1}`, name: `Synthetic customer ${index + 1}` }));
 let empty = false, queryFailure = false;
 const queried = [];
 function databaseQuery(table) {
   const filters = [];
+  let columns = "*";
   const query = {
-    select() { return query; }, eq(field, value) { filters.push(["eq", field, value]); return query; },
+    select(value) { columns = value; return query; }, eq(field, value) { filters.push(["eq", field, value]); return query; },
     is() { return query; }, order() { return query; }, limit() { return query; }, range() { return query; },
     in(field, values) { filters.push(["in", field, values]); return query; },
     then(resolve, reject) {
-      queried.push({ table, filters });
+      queried.push({ table, filters, columns });
       assert.ok(filters.some(([kind, field, value]) => kind === "eq" && field === "tenant_id" && value === tenantId), "All production/customer reads must be tenant scoped");
       let rows = table === "operational_order_items" ? (empty ? [] : items) : table === "operational_orders" ? orders : table === "customers" ? customers : [];
       for (const [kind, field, values] of filters) if (kind === "in") rows = rows.filter((row) => values.includes(row[field]));
@@ -49,6 +50,7 @@ for (const order of result.orders) {
 }
 assert.equal(result.customers.length, 2, "Load only referenced customers rather than the directory");
 assert.ok(queried.some((call) => call.table === "operational_orders"), "Board must use the released-only operational order view");
+assert.ok(queried.some((call) => call.table === "operational_orders" && call.columns.split(",").map((column) => column.trim()).includes("reference_order_id")), "Load the external order reference in the tenant-scoped production projection");
 assert.equal(queried.some((call) => call.table === "orders"), false, "No unguarded raw-order read");
 assert.ok(queried.filter((call) => call.table === "operational_orders").every((call) => call.filters.some(([kind, field]) => kind === "in" && field === "id")), "Displayed items determine the bounded order lookup");
 assert.ok(queried.filter((call) => call.table === "customers").every((call) => call.filters.some(([kind, field]) => kind === "in" && field === "id")), "Displayed orders determine the bounded customer lookup");

@@ -172,6 +172,7 @@ export default async function ProductionPage({
     return {
       item,
       order,
+      referenceOrderId: order?.reference_order_id?.trim(),
       customer,
       productionHeld,
       workflow,
@@ -239,9 +240,15 @@ export default async function ProductionPage({
   const filteredRows = productionRows.filter((row) => {
     const matchesSearch = searchLower
       ? normalizeSearchText(
-          `${row.item.name} ${row.item.description ?? ""} ${row.order?.order_number ?? ""} ${row.customer?.name ?? ""} ${
-            row.workflow?.name ?? ""
-          } ${row.stage?.name ?? ""}`
+          [
+            row.item.name,
+            row.item.description ?? "",
+            row.order?.order_number ?? "",
+            row.referenceOrderId ?? "",
+            row.customer?.name ?? "",
+            row.workflow?.name ?? "",
+            row.stage?.name ?? "",
+          ].join(" ")
         ).includes(searchLower)
       : true;
     const matchesWorkflow = selectedWorkflowIds.length === 0 || selectedWorkflowSet.has(row.item.workflow_id);
@@ -438,25 +445,13 @@ export default async function ProductionPage({
     { id: "completed", title: "Production complete", sequenceNumber: Number.MAX_SAFE_INTEGER - 1 },
     { id: "delivered", title: "Delivered", sequenceNumber: Number.MAX_SAFE_INTEGER }
   ];
-  const boardRows = productionRows
-    .filter((row) => {
-      const matchesSearch = searchLower
-        ? normalizeSearchText(
-            `${row.item.name} ${row.item.description ?? ""} ${row.order?.order_number ?? ""} ${row.customer?.name ?? ""} ${
-              row.workflow?.name ?? ""
-            } ${row.stage?.name ?? ""}`
-          ).includes(searchLower)
-        : true;
-      const matchesWorkflow = selectedWorkflowIds.length === 0 || selectedWorkflowSet.has(row.item.workflow_id);
-      const matchesItemType = selectedItemTypeIds.length === 0 || selectedItemTypeSet.has(row.item.item_type_id);
-      const isBoardVisibleState =
-        row.isDelivered ||
-        row.isProductionComplete ||
-        !row.workflowInstance ||
-        ["ready_to_start", "in_progress", "blocked", "paused"].includes(row.currentStage?.status ?? "");
-
-      return matchesSearch && matchesQueueFilter(row) && matchesWorkflow && matchesItemType && isBoardVisibleState;
-    })
+  const boardRows = filteredRows
+    .filter((row) =>
+      row.isDelivered ||
+      row.isProductionComplete ||
+      !row.workflowInstance ||
+      ["ready_to_start", "in_progress", "blocked", "paused"].includes(row.currentStage?.status ?? "")
+    )
     .sort((a, b) => {
       if (a.isDelayed !== b.isDelayed) {
         return a.isDelayed ? -1 : 1;
@@ -601,7 +596,12 @@ export default async function ProductionPage({
                       <p className="text-xs text-muted-foreground">{formatDate(row.item.expected_completion_date)}</p>
                     </div>
                     <StatusBadge value={riskStatus} />
-                    <p className="text-muted-foreground">{row.order?.order_number ?? "Unknown"}</p>
+                    <div className="min-w-0">
+                      {row.referenceOrderId && (
+                        <p className="font-medium [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
+                      )}
+                      <p className="text-muted-foreground">{row.order?.order_number ?? "Unknown"}</p>
+                    </div>
                     <div className="hidden justify-end lg:flex">
                       <ArrowUpRight className="h-4 w-4 text-muted-foreground" />
                     </div>
@@ -643,6 +643,9 @@ export default async function ProductionPage({
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <p className="truncate font-medium">{row.item.name}</p>
+                        {row.referenceOrderId && (
+                          <p className="text-sm font-medium [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
+                        )}
                         <p className="truncate text-sm text-muted-foreground">
                           {row.order?.order_number ?? "Unknown order"} · {getCurrentStepLabel(row.stage?.name, row.isDelivered, row.isProductionComplete)}
                         </p>
@@ -735,6 +738,9 @@ export default async function ProductionPage({
                             </div>
                           </div>
                           <div className="mt-2 min-w-0 text-xs text-muted-foreground">
+                            {row.referenceOrderId && (
+                              <p className="font-medium text-foreground [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
+                            )}
                             <p className="truncate">
                               {row.order?.order_number ?? "Unknown"} · {row.customer?.name ?? "Unknown customer"}
                             </p>
