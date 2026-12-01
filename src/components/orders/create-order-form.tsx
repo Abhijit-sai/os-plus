@@ -42,8 +42,7 @@ function selectedLabel(form: HTMLFormElement, name: string) {
   return select instanceof HTMLSelectElement && select.value ? select.selectedOptions[0]?.label : undefined;
 }
 
-function readSummary(form: HTMLFormElement) {
-  const data = new FormData(form);
+function readSummary(form: HTMLFormElement, data = new FormData(form)) {
   const value = (key: string) => String(data.get(key) ?? "").trim();
   const customer = form.querySelector<HTMLInputElement>("#customerSearch");
   const items = data.getAll("itemRowId").map((row) => ({
@@ -152,7 +151,10 @@ export function CreateOrderForm({
     let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => setSummary(readSummary(form)));
+      frame = requestAnimationFrame(() => {
+        // Disabled fields are omitted from FormData while the order is saving.
+        if (!submitting.current) setSummary(readSummary(form));
+      });
     };
     update();
     form.addEventListener("input", update);
@@ -222,7 +224,7 @@ export function CreateOrderForm({
       }
     }
     if (through === 3) {
-      const current = readSummary(form);
+      const current = readSummary(form, data);
       if (current.payment > current.totals.totalAmount) {
         return fail(3, control("initialPaymentAmount"), "The payment cannot exceed the order total.");
       }
@@ -250,6 +252,8 @@ export function CreateOrderForm({
           return;
         }
         const data = new FormData(form);
+        setValidationError("");
+        setSummary(readSummary(form, data));
         submitting.current = true;
         startTransition(() => formAction(data));
       }}

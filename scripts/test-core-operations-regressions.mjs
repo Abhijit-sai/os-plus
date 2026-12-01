@@ -26,6 +26,7 @@ const ui={
  '@/components/item-types/item-type-icon':{ItemTypeIcon:()=>null},
  '@/components/production/production-filter-bar':{ProductionFilterBar:()=>null},
  '@/components/production/item-workflow-panel':{ItemWorkflowPanel:()=>null},
+ '@/lib/permissions/roles':load('src/lib/permissions/roles.ts',{}),
 };
 function productionData({status='completed',lastName='Dispatch',workflowStatus='completed',stageStatus='completed'}={}){
  return {context:{membership:{role:'owner_admin'}},shopifySummaries:[],orders:[{id:'order',order_number:'FIXTURE-ONLY',customer_id:'customer',source:'walk_in'}],
@@ -61,12 +62,12 @@ test('main dashboard exposes delivered products and finished production awaiting
  assert.match(html,/data-metric="Delivered items">1</,'Delivered products need an explicit dashboard count');
  assert.match(html,/data-metric="Ready handoff">1</,'Finished production must remain visible for handoff');
 });
-const ids={tenant:'10000000-0000-4000-8000-000000000001',customer:'10000000-0000-4000-8000-000000000002',type:'10000000-0000-4000-8000-000000000003',workflow:'10000000-0000-4000-8000-000000000004',order:'10000000-0000-4000-8000-000000000005'};
+const ids={tenant:'10000000-0000-4000-8000-000000000001',customer:'10000000-0000-4000-8000-000000000002',type:'10000000-0000-4000-8000-000000000003',workflow:'10000000-0000-4000-8000-000000000004',order:'10000000-0000-4000-8000-000000000005',upi:'10000000-0000-4000-8000-000000000006',foreignMode:'10000000-0000-4000-8000-000000000007'};
 function orderHarness(role='manager',failTable=null){
- const writes=[],workflowItems=[],cachePaths=[];
+ const writes=[],reads=[],workflowItems=[],cachePaths=[];
  class Query{
   constructor(table){this.table=table;this.operation='read';}
-  select(){return this;}eq(){return this;}in(){return this;}is(){return this;}
+  select(){return this;}eq(field,value){if(field==='id')this.id=value;return this;}in(){return this;}is(){return this;}
   insert(value){this.operation='insert';this.value=value;return this;}
   result(single=false){
    if(this.operation==='insert'){
@@ -76,6 +77,8 @@ function orderHarness(role='manager',failTable=null){
     if(this.table==='order_items')return {data:this.value.map((row,index)=>({...row,id:`20000000-0000-4000-8000-${String(index+1).padStart(12,'0')}`})),error:null};
     return {data:null,error:null};
    }
+   reads.push(this.table);
+   if(this.table==='payment_modes')return {data:this.id===ids.upi?{id:ids.upi}:null,error:null};
    const id={customers:ids.customer,item_types:ids.type,workflows:ids.workflow}[this.table];
    return {data:single?{id}:[{id}],error:null};
   }
@@ -90,8 +93,9 @@ function orderHarness(role='manager',failTable=null){
   '@/lib/supabase/server':{createSupabaseServiceRoleClient:()=>({from:table=>new Query(table)})},
   '@/lib/tenant/context':{requireTenantContext:async()=>({tenant:{id:ids.tenant},membership:{role,clerk_user_id:'fixture-operator'}})},
   '@/features/production/instances':{createWorkflowInstanceForOrderItem:async(item)=>{workflowItems.push(item.id);return 'fixture-instance';}},
+  '@/features/orders/totals':load('src/features/orders/totals.ts',{}),
  });
- return {actions,writes,workflowItems,cachePaths};
+ return {actions,writes,reads,workflowItems,cachePaths};
 }
 function orderForm(){
  const f=new FormData();
@@ -120,6 +124,132 @@ test('new-order form preserves successful redirects and denies Finance without w
  const denied=orderHarness('finance');const result=await denied.actions.createOrderFormAction({ok:false,message:null,reviewOrders:false},orderForm());
  assert.equal(result.ok,false);assert.match(result.message,/role cannot create orders/i);assert.equal(denied.writes.length,0);
 });
+const emptyOrderState = { ok: false, message: null, reviewOrders: false };
+const paymentFields = ['initialPaymentAmount', 'initialPaymentModeId', 'initialPaymentDate', 'initialPaymentReference', 'initialPaymentNotes'];
+function formWithoutPayment() {
+ const form = orderForm();
+ for (const key of paymentFields) form.delete(key);
+ form.delete('deliveryAddress'); // The pickup form disables this control.
+ for (const key of ['referenceOrderId', 'promisedDeliveryDate', 'notes']) form.delete(key);
+ return form;
+}
+async function createFromForm(harness, form) {
+ await assert.rejects(
+  async () => {
+   const result = await harness.actions.createOrderFormAction(emptyOrderState, form);
+   assert.fail(result?.message ?? 'Order submission did not navigate to the created order');
+  },
+  error => error.digest === 'NEXT_REDIRECT' && error.path === `/orders/${ids.order}`,
+ );
+ return harness.writes.find(write => write.table === 'orders').value;
+}
+test('orders without an upfront payment save the balance and start their garment workflows', async () => {
+ for (const staleFields of [false, true]) {
+  const harness = orderHarness();
+  const form = formWithoutPayment();
+  if (staleFields) {
+   form.set('initialPaymentAmount', '0');
+   form.set('initialPaymentModeId', ids.foreignMode);
+   form.set('initialPaymentDate', 'invalid stale date');
+   form.set('initialPaymentReference', 'Removed receipt');
+  }
+  const order = await createFromForm(harness, form);
+  assert.equal(order.total_amount, 200);
+  assert.equal(order.amount_paid, 0);
+  assert.equal(order.payment_status, 'unpaid');
+  assert.equal(order.delivery_type, 'store_pickup');
+  assert.equal(order.delivery_address, null);
+  assert.equal(order.reference_order_id, null);
+  assert.deepEqual(harness.writes.map(write => write.table), ['orders', 'order_items']);
+  assert.equal(harness.reads.includes('payment_modes'), false);
+  assert.equal(harness.workflowItems.length, 2);
+ }
+});
+test('deposit and exact full payment write one receipt using the selected details or safe defaults', async () => {
+ for (const amount of [40.25, 200]) {
+  const harness = orderHarness();
+  const form = formWithoutPayment();
+  form.set('initialPaymentAmount', String(amount));
+  if (amount === 40.25) {
+   form.set('deliveryType', 'courier');
+   form.set('deliveryAddress', 'Fictional studio address');
+   form.set('initialPaymentModeId', ids.upi);
+   form.set('initialPaymentDate', '2026-11-08');
+   form.set('initialPaymentReference', '  Fictional receipt  ');
+   form.set('initialPaymentNotes', 'Deposit');
+  }
+  const order = await createFromForm(harness, form);
+  assert.equal(order.amount_paid, amount);
+  assert.equal(order.payment_status, amount === 200 ? 'paid' : 'partially_paid');
+  assert.equal(order.delivery_address, amount === 200 ? null : 'Fictional studio address');
+  const [receipt] = harness.writes.filter(write => write.table === 'order_payments').map(write => write.value);
+  assert.equal(harness.writes.filter(write => write.table === 'order_payments').length, 1);
+  assert.equal(receipt.amount, amount);
+  assert.equal(receipt.order_id, ids.order);
+  assert.equal(receipt.tenant_id, ids.tenant);
+  assert.equal(receipt.payment_mode_id, amount === 200 ? null : ids.upi);
+  assert.equal(receipt.payment_date, amount === 200 ? order.order_date : '2026-11-08');
+  assert.equal(receipt.reference_number, amount === 200 ? null : 'Fictional receipt');
+  assert.equal(receipt.notes, amount === 200 ? null : 'Deposit');
+ }
+});
+test('invalid initial amounts, payment dates and payment methods return editable errors without writes', async () => {
+ const cases = [
+  [{ initialPaymentAmount: '-1' }, /initial payment/i],
+  [{ initialPaymentAmount: '0.001' }, /initial payment/i],
+  [{ initialPaymentAmount: 'Infinity' }, /initial payment/i],
+  [{ initialPaymentAmount: 'not a number' }, /initial payment/i],
+  [{ initialPaymentAmount: '200.01' }, /cannot exceed/i],
+  [{ initialPaymentDate: '2026-02-30' }, /payment date/i],
+  [{ initialPaymentModeId: 'broken' }, /payment method/i],
+  [{ initialPaymentModeId: ids.foreignMode }, /payment method/i],
+ ];
+ for (const [inputs, message] of cases) {
+  const harness = orderHarness();
+  const form = formWithoutPayment();
+  form.set('initialPaymentAmount', '20');
+  for (const [key, value] of Object.entries(inputs)) form.set(key, value);
+  const result = await harness.actions.createOrderFormAction(emptyOrderState, form);
+  assert.equal(result.ok, false);
+  assert.equal(result.reviewOrders, false);
+  assert.match(result.message, message);
+  assert.deepEqual(harness.writes, []);
+ }
+});
+test('a fully discounted order can be created without a payment and rejects a positive payment', async () => {
+ const form = formWithoutPayment();
+ form.set('itemDiscountAmount_row_1', '100');
+ form.set('itemDiscountAmount_row_2', '100');
+ const harness = orderHarness();
+ const order = await createFromForm(harness, form);
+ assert.equal(order.total_amount, 0);
+ assert.equal(order.amount_paid, 0);
+ assert.equal(harness.writes.some(write => write.table === 'order_payments'), false);
+ form.set('initialPaymentAmount', '0.01');
+ const tooMuch = orderHarness();
+ const result = await tooMuch.actions.createOrderFormAction(emptyOrderState, form);
+ assert.match(result.message, /cannot exceed/i);
+ assert.equal(tooMuch.writes.length, 0);
+});
+test('the initial payment limit uses the discounted GST total and a corrected submission can be retried', async () => {
+ const harness = orderHarness();
+ const form = formWithoutPayment();
+ form.set('itemDiscountAmount_row_1', '80');
+ form.set('orderGstTreatment', 'taxable_exclusive');
+ form.set('orderGstRate', '18');
+ form.set('initialPaymentAmount', '141.61');
+ const result = await harness.actions.createOrderFormAction(emptyOrderState, form);
+ assert.match(result.message, /cannot exceed/i);
+ assert.equal(result.reviewOrders, false);
+ assert.equal(harness.writes.length, 0);
+ form.set('initialPaymentAmount', '141.60');
+ const order = await createFromForm(harness, form);
+ assert.equal(order.total_amount, 141.60);
+ assert.equal(order.gst_amount, 21.60);
+ assert.equal(order.amount_paid, 141.60);
+ assert.equal(order.payment_status, 'paid');
+ assert.deepEqual(harness.writes.map(write => write.table), ['orders', 'order_items', 'order_payments']);
+});
 test('a second item with a missing workflow receives a row-specific recoverable error',async()=>{
  const h=orderHarness();const form=orderForm();form.set('workflowId_row_2','');
  const state=await h.actions.createOrderFormAction({ok:false,message:null,reviewOrders:false},form);
@@ -130,8 +260,11 @@ test('new orders invalidate the production and main-dashboard views as well as t
  for(const path of ['/orders','/production','/dashboard'])assert.ok(h.cachePaths.includes(path),`Missing invalidation for ${path}`);
 });
 test('uncertain or partial order saves require reconciliation and never expose database details',async()=>{
- for(const table of ['orders','order_items']){
-  const h=orderHarness('manager',table);const state=await h.actions.createOrderFormAction({ok:false,message:null,reviewOrders:false},orderForm());
+ for(const table of ['orders','order_items','order_payments']){
+  const h=orderHarness('manager',table);
+  const form=table==='order_payments'?orderForm():formWithoutPayment();
+  if(table==='order_payments')form.set('initialPaymentAmount','25');
+  const state=await h.actions.createOrderFormAction(emptyOrderState,form);
   assert.equal(state.ok,false);assert.equal(state.reviewOrders,true);assert.match(state.message,/check the order list/i);assert.ok(!state.message.includes('PRIVATE_DATABASE_DETAIL_FIXTURE'));
  }
 });

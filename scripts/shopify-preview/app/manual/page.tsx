@@ -31,7 +31,9 @@ export default function ManualPreview() {
       paymentModes={[{ id: id(31), name: "UPI" }]}
       gstFields={<OrderGstFields defaultGstRate={18} defaultGstTreatment="taxable_exclusive" gstRegistered />}
       submitAction={async (_previous, data) => {
+        await new Promise((resolve) => setTimeout(resolve, 700));
         if (data.get("referenceOrderId") === "RETRY") return { ok: false, message: "Fictional server validation error", reviewOrders: false };
+        if (data.get("referenceOrderId") === "UNCERTAIN") return { ok: false, message: "Could not confirm the fictional order", reviewOrders: true };
         setReceipt(JSON.stringify([...data.entries()]));
         return { ok: true, message: null, reviewOrders: false };
       }} />

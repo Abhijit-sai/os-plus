@@ -33,6 +33,20 @@ async function noOverflow() {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }
 
+async function openSimpleOrder(reference = '') {
+  await open('/manual', 'Choose a customer');
+  await label('Customer').fill('Fictional');
+  await page.getByRole('button', { name: /Fictional buyer/ }).click();
+  if (reference) await label('Reference ID (optional)').fill(reference);
+  await button('Continue to items').click();
+  await label('Garment name').fill('Simple shirt');
+  await label('Garment type').selectOption({ label: 'Shirt' });
+  await label('Unit price').fill('500');
+  await button('Continue to delivery').click();
+  await button('Review order').click();
+  await heading('Review order').waitFor();
+}
+
 try {
   await open('/manual', 'Choose a customer');
   assert.equal(await label('Garment name').isVisible(), false);
@@ -103,6 +117,14 @@ try {
   assert.equal(await label('Amount received').isVisible(), false);
   await button('Record payment').click();
   assert.equal(await label('Amount received').inputValue(), '');
+  await button('Create order').click();
+  await page.getByRole('alert').getByText(/Amount received/).waitFor();
+  await label('Amount received').fill('0');
+  await button('Create order').click();
+  await page.getByRole('alert').getByText(/Amount received/).waitFor();
+  await label('Amount received').fill('1.001');
+  await button('Create order').click();
+  await page.getByRole('alert').getByText(/Amount received/).waitFor();
   await label('Amount received').fill('2000');
   await button('Create order').click();
   await text('The payment cannot exceed the order total.').waitFor();
@@ -118,7 +140,15 @@ try {
   await button('Return to review').click();
   assert.equal(await label('Amount received').inputValue(), '600');
   await button('Create order').click();
+  const pendingOrder = page.locator('form[aria-busy="true"]');
+  await pendingOrder.waitFor({ timeout: 5000 });
+  assert.equal(await pendingOrder.locator('button[type="submit"]').last().isDisabled(), true);
+  await summaryAmount('Balance', '₹1,052.00').waitFor();
   await text('Fictional server validation error').waitFor();
+  await text('Hem to 38 inches').waitFor();
+  await page.getByRole('complementary', { name: 'Order summary' }).getByText(/Fictional buyer.*· 2 garment lines/).waitFor();
+  await summaryAmount('Total', '₹1,652.00').waitFor();
+  assert.equal(await label('Amount received').inputValue(), '600');
   await button('Change customer').click();
   await label('Reference ID (optional)').fill('FIXTURE-101');
   await button('Return to review').click();
@@ -159,15 +189,53 @@ try {
   await button('Record payment').click();
   await button('Use full amount').click();
   await summaryAmount('Balance', '₹0.00').waitFor();
+  await label('Payment method (optional)').selectOption({ label: 'UPI' });
+  await summary('Payment date, reference and notes').click();
+  await label('Payment reference').fill('Removed payment reference');
+  await label('Payment notes').fill('Removed payment note');
   await noOverflow();
   await button('Remove payment').click();
+  await summaryAmount('Paid', '₹0.00').waitFor();
+  await summaryAmount('Balance', '₹500.00').waitFor();
   await button('Create order').click();
   await receipt.waitFor();
   const walkIn = Object.fromEntries(JSON.parse(await receipt.textContent()));
   assert.match(walkIn.customerId, /0099$/);
   assert.equal(walkIn.deliveryType, 'store_pickup');
-  assert.equal(walkIn.initialPaymentAmount, undefined);
+  assert.equal(walkIn.deliveryAddress, undefined);
+  assert.equal(Object.keys(walkIn).some(key => key.startsWith('initialPayment')), false);
   console.log('PASS mobile walk-in with inline customer and payment fields skipped');
+
+  await openSimpleOrder();
+  await summaryAmount('Paid', '₹0.00').waitFor();
+  await button('Create order').click();
+  await receipt.waitFor();
+  const unpaid = Object.fromEntries(JSON.parse(await receipt.textContent()));
+  assert.equal(Object.keys(unpaid).some(key => key.startsWith('initialPayment')), false);
+  assert.equal(unpaid.customerId.endsWith('0005'), true);
+
+  await openSimpleOrder();
+  await button('Record payment').click();
+  await button('Create order').click();
+  const amountError = page.getByRole('alert').getByText(/Amount received/);
+  await amountError.waitFor();
+  await button('Use full amount').click();
+  await summaryAmount('Balance', '₹0.00').waitFor();
+  await button('Create order').click();
+  await receipt.waitFor();
+  assert.equal(await amountError.count(), 0);
+  const paid = Object.fromEntries(JSON.parse(await receipt.textContent()));
+  assert.equal(paid.initialPaymentAmount, '590.00');
+  assert.equal(paid.initialPaymentModeId, '');
+
+  await openSimpleOrder('UNCERTAIN');
+  await button('Create order').click();
+  await text('Could not confirm the fictional order').waitFor();
+  assert.equal(await button('Create order').isDisabled(), true);
+  await page.getByRole('link', { name: 'Open the order list before trying again' }).waitFor();
+  await summaryAmount('Balance', '₹590.00').waitFor();
+  assert.equal(await receipt.count(), 0);
+  console.log('PASS untouched payment panel, full payment without a method, and preserved review after an uncertain response');
 
   await open('/manager?scenario=needs-workflow', 'Review order');
   await text('1 section needs attention').waitFor();

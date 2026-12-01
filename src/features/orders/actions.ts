@@ -30,6 +30,15 @@ const orderSourceSchema = z.enum(["walk_in", "shopify_manual", "whatsapp", "othe
 const deliveryTypeSchema = z.enum(["store_pickup", "self_delivery", "courier"]);
 const gstTreatmentSchema = z.enum(["taxable_exclusive", "taxable_inclusive", "exempt_or_nil", "non_gst", "not_applicable"]);
 
+const initialPaymentDetailsSchema = z.object({
+  initialPaymentModeId: optionalText.pipe(z.string().uuid().nullable()),
+  initialPaymentDate: optionalText.pipe(z.string().date().nullable()),
+  initialPaymentReference: optionalText,
+  initialPaymentNotes: optionalText
+});
+
+class InvalidInitialPayment extends Error {}
+
 const createOrderSchema = z.object({
   referenceOrderId: optionalText,
   source: orderSourceSchema,
@@ -41,11 +50,7 @@ const createOrderSchema = z.object({
   orderGstTreatment: gstTreatmentSchema.default("not_applicable"),
   orderGstRate: z.coerce.number().min(0).max(100),
   notes: optionalText,
-  initialPaymentAmount: z.coerce.number().min(0),
-  initialPaymentModeId: optionalText,
-  initialPaymentDate: optionalText,
-  initialPaymentReference: optionalText,
-  initialPaymentNotes: optionalText,
+  initialPaymentAmount: z.coerce.number().finite().min(0).multipleOf(0.01),
   items: z.array(
     z.object({
       itemTypeId: z.string().uuid(),
@@ -278,23 +283,36 @@ function createTrackingToken() {
 export async function createOrderAction(formData: FormData) {
   const context = await getAuthorizedOrderContext();
   const parsed = createOrderSchema.parse({
-    referenceOrderId: formData.get("referenceOrderId"),
+    referenceOrderId: formData.get("referenceOrderId") ?? "",
     source: formData.get("source") || "walk_in",
     customerId: formData.get("customerId"),
     orderDate: formData.get("orderDate"),
-    promisedDeliveryDate: formData.get("promisedDeliveryDate"),
+    promisedDeliveryDate: formData.get("promisedDeliveryDate") ?? "",
     deliveryType: formData.get("deliveryType") || "store_pickup",
-    deliveryAddress: formData.get("deliveryAddress"),
+    deliveryAddress: formData.get("deliveryAddress") ?? "",
     orderGstTreatment: formData.get("orderGstTreatment") || "not_applicable",
     orderGstRate: formData.get("orderGstRate") || 0,
-    notes: formData.get("notes"),
+    notes: formData.get("notes") ?? "",
     initialPaymentAmount: formData.get("initialPaymentAmount") || 0,
-    initialPaymentModeId: formData.get("initialPaymentModeId"),
-    initialPaymentDate: formData.get("initialPaymentDate"),
-    initialPaymentReference: formData.get("initialPaymentReference"),
-    initialPaymentNotes: formData.get("initialPaymentNotes"),
     items: parseItems(formData)
   });
+  const payment = parsed.initialPaymentAmount > 0
+    ? initialPaymentDetailsSchema.parse({
+        initialPaymentModeId: formData.get("initialPaymentModeId") ?? "",
+        initialPaymentDate: formData.get("initialPaymentDate") ?? "",
+        initialPaymentReference: formData.get("initialPaymentReference") ?? "",
+        initialPaymentNotes: formData.get("initialPaymentNotes") ?? ""
+      })
+    : null;
+  const { subtotal, discountAmount, gstAmount, taxableAmount, totalAmount, amountPaid } = calculateOrderTotals({
+    items: parsed.items,
+    gstRate: parsed.orderGstRate,
+    gstTreatment: parsed.orderGstTreatment,
+    payment: parsed.initialPaymentAmount,
+  });
+  if (parsed.initialPaymentAmount > totalAmount) {
+    throw new InvalidInitialPayment("The payment cannot exceed the order total.");
+  }
 
   const supabase = createSupabaseServiceRoleClient();
   const itemTypeIds = Array.from(new Set(parsed.items.map((item) => item.itemTypeId)));
@@ -326,12 +344,13 @@ export async function createOrderAction(formData: FormData) {
       .eq("tenant_id", context.tenant.id)
       .in("id", workflowIds)
       .is("deleted_at", null),
-    parsed.initialPaymentModeId
+    payment?.initialPaymentModeId
       ? supabase
           .from("payment_modes")
           .select("id")
           .eq("tenant_id", context.tenant.id)
-          .eq("id", parsed.initialPaymentModeId)
+          .eq("id", payment.initialPaymentModeId)
+          .eq("is_active", true)
           .is("deleted_at", null)
           .maybeSingle()
       : Promise.resolve({ data: null, error: null })
@@ -365,8 +384,8 @@ export async function createOrderAction(formData: FormData) {
     throw new Error(`Unable to validate payment mode: ${paymentMode.error.message}`);
   }
 
-  if (parsed.initialPaymentModeId && !paymentMode.data) {
-    throw new Error("Selected payment mode does not belong to this tenant.");
+  if (payment?.initialPaymentModeId && !paymentMode.data) {
+    throw new InvalidInitialPayment("Select an available payment method or leave it blank.");
   }
 
   if (measurementIds.length) {
@@ -436,12 +455,6 @@ export async function createOrderAction(formData: FormData) {
     }
   }
 
-  const { subtotal, discountAmount, gstAmount, taxableAmount, totalAmount, amountPaid } = calculateOrderTotals({
-    items: parsed.items,
-    gstRate: parsed.orderGstRate,
-    gstTreatment: parsed.orderGstTreatment,
-    payment: parsed.initialPaymentAmount,
-  });
   const paymentStatus = getPaymentStatus(totalAmount, amountPaid);
 
   const { data: order, error: orderError } = await supabase
@@ -510,15 +523,15 @@ export async function createOrderAction(formData: FormData) {
     await createWorkflowInstanceForOrderItem(orderItem, context.membership.clerk_user_id);
   }
 
-  if (amountPaid > 0) {
+  if (payment) {
     const { error: paymentError } = await supabase.from("order_payments").insert({
       tenant_id: context.tenant.id,
       order_id: order.id,
       amount: amountPaid,
-      payment_mode_id: parsed.initialPaymentModeId,
-      payment_date: parsed.initialPaymentDate ?? parsed.orderDate,
-      reference_number: parsed.initialPaymentReference,
-      notes: parsed.initialPaymentNotes,
+      payment_mode_id: payment.initialPaymentModeId,
+      payment_date: payment.initialPaymentDate ?? parsed.orderDate,
+      reference_number: payment.initialPaymentReference,
+      notes: payment.initialPaymentNotes,
       created_by: context.membership.clerk_user_id
     });
 
@@ -550,10 +563,15 @@ export async function createOrderFormAction(
         itemTypeId: "item type", workflowId: "workflow", name: "item name", quantity: "quantity",
         unitPrice: "unit price", discountAmount: "discount", orderDate: "order date",
         orderGstRate: "GST rate", initialPaymentAmount: "initial payment",
+        initialPaymentModeId: "payment method", initialPaymentDate: "payment date",
+        initialPaymentReference: "payment reference", initialPaymentNotes: "payment notes",
       };
       const field = fields[String(issue?.path.at(-1))] ?? "required details";
       const item = issue?.path[0] === "items" && typeof issue.path[1] === "number" ? ` for item ${issue.path[1] + 1}` : "";
       return { ok: false, message: `Review the ${field}${item} and try again.`, reviewOrders: false };
+    }
+    if (error instanceof InvalidInitialPayment) {
+      return { ok: false, message: error.message, reviewOrders: false };
     }
     if (error instanceof Error && error.message === "Permission denied: orders:manage") {
       return { ok: false, message: "Your role cannot create orders. Ask an owner or manager to create this order.", reviewOrders: false };
