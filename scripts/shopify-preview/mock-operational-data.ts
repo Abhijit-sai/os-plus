@@ -16,11 +16,14 @@ const line = { id: "shirt", name: "Linen shirt", order_id: order.id, item_status
 const pants = { ...line, id: "ready", name: "Wide-leg trousers", order_id: imported.id, description: "Hem to 38 inches" };
 const workflow = { id: "stages", name: "Garment production", is_active: true };
 const stage = { id: "cutting", name: "Cutting", effort_tracking_mode: "none" };
+const design = { ...stage, id: "design", name: "Design" };
+const stitching = { ...stage, id: "stitching", name: "Stitching" };
 const worker = { id: "worker", name: "Fictional Cutter" };
 const workgroup = { id: "workgroup", name: "Cutters" };
 const itemType = { id: "shirt", name: "Shirt", is_active: true };
 const measurement = { id: "fit", customer_id: buyer.id, item_type_id: itemType.id, reference_name: "Standard fit",
   is_default: true, created_at: timestamp, updated_at: timestamp, measurement_data_json: { Chest: "38 in", Sleeve: "23 in" }, notes: "Fictional fit record." };
+const standardSize = { id: "size", size_label: "M", updated_at: timestamp, measurement_data_json: { Waist: "32 in" } };
 const historyRow = { order, itemCount: 1, amountPaid: 2000, pendingAmount: 2800, totalAmount: 4800 };
 const paymentAmount = { total: "3600.00", received: "3600.00", refunded: "0.00", net: "3600.00", outstanding: "0.00" };
 const sourcePayment = { availability: "available", currency: "INR", presentmentCurrency: "INR", status: "PAID", statusLabel: "Paid",
@@ -31,22 +34,30 @@ export async function getProductionItemPageData(itemId: string) {
   const status = itemId === "blocked" ? "blocked" : itemId === "running" ? "in_progress" : "ready_to_start";
   const instance = { id: "instance", order_item_id: itemId, current_stage_instance_id: "stage-row", status: "in_progress" };
   const stageInstance = { id: "stage-row", stage_master_id: stage.id, order_item_id: itemId, workflow_stage_id: "template",
-    status, sequence_number: 1, contribution_revision: 1, started_at: itemId === "running" ? timestamp : null, completed_at: null,
+    status, sequence_number: 2, contribution_revision: 1, started_at: itemId === "running" ? timestamp : null, completed_at: null,
     notes: itemId === "blocked" ? "Measurements are missing" : null, effort_tracking_mode_snapshot: status === "ready_to_start" ? null : "none" };
   return { context: itemId === "readonly" ? { ...context, membership: { role: "viewer" } } : context,
     order: imported, item: { ...pants, id: itemId, item_status: status }, workflow, workflows: [workflow], itemType,
-    workflowInstance: instance, stageInstances: [stageInstance], stages: [stage], workflowStages: [],
+    workflowInstance: instance, stageInstances: [
+      { ...stageInstance, id: "design-row", stage_master_id: design.id, status: "completed", sequence_number: 1, started_at: timestamp, completed_at: timestamp, notes: null },
+      stageInstance,
+      { ...stageInstance, id: "stitching-row", stage_master_id: stitching.id, status: "not_started", sequence_number: 3, started_at: null, notes: null },
+    ], stages: [design, stage, stitching], workflowStages: [],
     workers: [worker], workgroups: [workgroup], workerWorkgroups: [{ worker_id: worker.id, workgroup_id: workgroup.id }],
-    stageWorkgroups: [{ stage_master_id: stage.id, workgroup_id: workgroup.id }], workLogs: [], history: [],
+    stageWorkgroups: [{ stage_master_id: stage.id, workgroup_id: workgroup.id }],
+    workLogs: itemId === "running" ? [{ id: "active-log", order_item_id: itemId, stage_instance_id: stageInstance.id, worker_id: worker.id, status: "in_progress", started_at: timestamp }] : [],
+    history: [],
     contributionRules: [], contributionCorrections: [], canCorrectCompletedContributions: false, canViewContributionAmounts: false,
-    linkedMeasurement: null, shopifySummary: { held: itemId === "held" } };
+    linkedMeasurement: itemId === "ready" ? measurement : null,
+    linkedStandardSize: itemId === "running" ? standardSize : null,
+    shopifySummary: { held: itemId === "held" } };
 }
 
 export async function getProductionPageData() {
   const item = await getProductionItemPageData("ready");
   return { context, items: [item.item, line], orders: [imported, order], customers: [buyer], itemTypes: [itemType],
     workflows: [workflow], workflowStages: [], workflowInstances: [item.workflowInstance], stageInstances: item.stageInstances,
-    stages: [stage], workLogs: [], workers: [], shopifySummaries: [] };
+    stages: item.stages, workLogs: [], workers: [], shopifySummaries: [] };
 }
 
 export async function getOrderDetailPageData(orderId: string) {
@@ -56,15 +67,13 @@ export async function getOrderDetailPageData(orderId: string) {
   const item = isShopify ? pants : { ...line, customer_measurement_id: measurement.id };
   const mode = { id: "upi", name: "UPI", is_active: true };
   const payments = isShopify ? [] : [{ id: "receipt", amount: sale.amount_paid, payment_date: "2026-12-01", payment_mode_id: mode.id }];
-  const design = { ...stage, id: "design", name: "Design" };
   const iteration = await getProductionItemPageData("running");
-  const cutting = { ...iteration.stageInstances[0], order_item_id: item.id, sequence_number: 2 };
-  const stages = [{ ...cutting, id: "design-row", stage_master_id: design.id, sequence_number: 1, status: "completed", completed_at: timestamp }, cutting];
+  const stages = iteration.stageInstances.map((row) => ({ ...row, order_item_id: item.id }));
   return { context, order: sale, customer: buyer, items: [item], payments, itemTypes: [itemType],
     workflows: [workflow], paymentModes: [mode], workflowInstances: [{ ...iteration.workflowInstance, order_item_id: item.id }],
-    workflowStages: [], stageInstances: stages, stageMasters: [design, stage],
-    workLogs: [{ id: "active-log", order_item_id: item.id, stage_instance_id: cutting.id, worker_id: worker.id, status: "in_progress", started_at: timestamp }],
-    workers: [worker], workerWorkgroups: [], stageWorkgroups: [], workgroups: [], contributionRules: [],
+    workflowStages: [], stageInstances: stages, stageMasters: iteration.stages,
+    workLogs: iteration.workLogs.map((log) => ({ ...log, order_item_id: item.id })),
+    workers: [worker], workerWorkgroups: iteration.workerWorkgroups, stageWorkgroups: iteration.stageWorkgroups, workgroups: [workgroup], contributionRules: [],
     contributionCorrections: [], itemHistory: [], customerStatuses: [], customerOrders: [], customerOrderItems: [],
     customerMeasurements: [measurement], measurementFields: [], orderItemAttachments: [], standardSizes: [],
     orderMessages: isShopify ? [] : [{ id: "queued-link", trigger_type: "manual_tracking_link", status: "queued", channel: "email",

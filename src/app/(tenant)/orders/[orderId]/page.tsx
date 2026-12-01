@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Route } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 
 import { getOrderDetailPageData } from "@/features/orders/queries";
 import { getImportedShopifyOrders,getRetainedShopifyBusinessOrder,getShopifyDraftPreviews } from "@/features/orders/shopify-imported";
@@ -14,7 +14,6 @@ import { AttachmentPanel } from "@/components/attachments/attachment-panel";
 import { OrderMessageDialog } from "@/components/communications/order-message-dialog";
 import { StatusBadge } from "@/components/design-system/status-badge";
 import { ItemTypeIcon } from "@/components/item-types/item-type-icon";
-import { PageHeader } from "@/components/layout/page-header";
 import { AddPaymentDialog } from "@/components/orders/add-payment-dialog";
 import { ShopifyPaymentPanel } from "@/components/orders/shopify-payment-panel";
 import { AddOrderItemsDialog } from "@/components/orders/add-order-items-dialog";
@@ -200,6 +199,7 @@ export default async function OrderDetailPage({
 
   const isShopify = order.source === "shopify";
   const reference = order.reference_order_id?.trim();
+  const sourceLabel = order.source === "walk_in" ? "Walk-in" : order.source.replaceAll("_", " ");
   const deliveredBy = order.promised_delivery_date;
   const promisedDate = deliveredBy ? orderDateFormatter.format(new Date(deliveredBy)) : null;
   const canManageOrders = hasPermission(context.membership.role, "orders:manage");
@@ -243,17 +243,106 @@ export default async function OrderDetailPage({
     order.order_status === "delivered" ||
     (items.length > 0 && items.every((item) => item.item_status === "delivered"));
 
+  const customerMessages = !isShopify && (
+    <Card className="mb-4">
+      <CardHeader>
+        <div className="flex flex-col justify-between gap-3 md:flex-row md:items-start">
+          <div>
+            <CardTitle>Queue a message</CardTitle>
+            <CardDescription>
+              Queue dry-run tracking links and payment reminders. Live WhatsApp/email sending is still disabled.
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <OrderMessageDialog
+              channel="whatsapp"
+              customer={customer}
+              order={order}
+              tenant={context.tenant}
+              trackingUrl={trackingPath}
+              triggerType="manual_tracking_link"
+            />
+            <OrderMessageDialog
+              channel="email"
+              customer={customer}
+              order={order}
+              tenant={context.tenant}
+              trackingUrl={trackingPath}
+              triggerType="manual_tracking_link"
+            />
+            {outstandingAmount > 0 ? (
+              <>
+                <OrderMessageDialog
+                  channel="whatsapp"
+                  customer={customer}
+                  order={order}
+                  tenant={context.tenant}
+                  trackingUrl={trackingPath}
+                  triggerType="manual_payment_reminder"
+                />
+                <OrderMessageDialog
+                  channel="email"
+                  customer={customer}
+                  order={order}
+                  tenant={context.tenant}
+                  trackingUrl={trackingPath}
+                  triggerType="manual_payment_reminder"
+                />
+              </>
+            ) : null}
+          </div>
+        </div>
+      </CardHeader>
+      {orderMessages.length ? (
+        <CardContent className="border-t pt-4">
+          <div className="space-y-3">
+            <p className="text-sm font-medium">Recent message history</p>
+            <div className="grid gap-3 lg:grid-cols-2">
+              {orderMessages.slice(0, 4).map((message) => (
+                <div key={message.id} className="rounded-md border bg-muted/10 p-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="font-medium">{messagePurpose(message.trigger_type)}</p>
+                    <Badge variant="neutral">{message.status}</Badge>
+                  </div>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {message.channel} · {message.recipient_phone ?? message.recipient_email} · {new Date(message.created_at).toLocaleString("en-IN")}
+                  </p>
+                  <p className="mt-2 line-clamp-2 text-muted-foreground">{message.body_text}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </CardContent>
+      ) : null}
+    </Card>
+  );
+
   return (
-    <div className="space-y-6">
-      <Link href="/orders" className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground">
-        <span aria-hidden="true">←</span> Orders
-      </Link>
-      <PageHeader
-        title={isShopify && reference ? "Shopify order " + reference : order.order_number}
-        className="md:flex-col xl:flex-row"
-        actions={
-          <>
-            {!isShopify && canManageOrders ? <><AddOrderItemsDialog
+    <div className="mx-auto max-w-[84rem]">
+      <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+        <Link href="/orders" className="inline-flex min-h-9 items-center font-medium underline underline-offset-4 hover:text-foreground">Orders</Link>
+        <span aria-hidden="true">/</span>
+        <span className="break-all" aria-current="page">{order.order_number}</span>
+      </nav>
+      <header className="mt-2 flex flex-wrap items-start justify-between gap-x-5 gap-y-4 border-b pb-5 sm:pb-6">
+        <div className="min-w-0 space-y-2.5">
+          <h1 className="break-words text-2xl font-semibold tracking-tight sm:text-3xl">
+            {isShopify && reference ? `Shopify order ${reference}` : `Order ${order.order_number}`}
+          </h1>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+            {reference && !isShopify && <p className="min-w-0 break-words">Reference <span className="font-medium text-foreground">{reference}</span></p>}
+            <CustomerContextSheet customer={customer} measurements={customerMeasurements} orders={customerOrders} orderItems={customerOrderItems} currentOrderId={order.id} />
+            {!isShopify && <span>{sourceLabel}</span>}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <StatusBadge value={displayOrderStatus} />
+            {fulfillmentLabel === "production_complete" && <StatusBadge value={fulfillmentLabel} />}
+            {!promisedDate && <Badge variant="warning">Promised date not set</Badge>}
+          </div>
+        </div>
+        {!isShopify && canManageOrders && (
+          <div className="flex flex-wrap gap-2">
+            <AddOrderItemsDialog
               orderId={order.id}
               customerId={order.customer_id}
               orderStatus={order.order_status}
@@ -272,30 +361,18 @@ export default async function OrderDetailPage({
               measurements={customerMeasurements}
               standardSizes={standardSizes}
             />
-            </> : null}
-          </>
-        }
-      />
-      {isShopify && shopifySummary?.held !== false ? <div role="alert" className="rounded-md border border-destructive/30 p-4 text-sm">
+          </div>
+        )}
+      </header>
+      {isShopify && shopifySummary?.held !== false ? <div role="alert" className="mt-5 rounded-md border border-destructive/30 p-4 text-sm">
         <p className="font-medium">Production is on hold for owner review</p>
         <p className="mt-1 text-muted-foreground">Shopify source changes require an owner decision. Existing assignments and history are preserved; new starts and completions are blocked.</p>
       </div> : null}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3 text-sm">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <CustomerContextSheet customer={customer} measurements={customerMeasurements} orders={customerOrders} orderItems={customerOrderItems} currentOrderId={order.id} />
-          <span className="text-muted-foreground">{isShopify ? order.order_number : order.source.replaceAll("_", " ")}</span>
-        </div>
-        {reference && !isShopify && <p className="min-w-0 break-words"><span className="text-muted-foreground">Reference ID</span> <span className="font-medium">{reference}</span></p>}
-        <StatusBadge value={displayOrderStatus} />
-        {fulfillmentLabel === "production_complete" && <StatusBadge value={fulfillmentLabel} />}
-        {!promisedDate && <Badge variant="warning">Promised date not set</Badge>}
-      </div>
-
-      <div className="grid items-start gap-6 xl:grid-cols-[minmax(0,1fr)_19rem]">
-        <div className="min-w-0 space-y-6">
+      <div className="grid gap-x-6 xl:grid-cols-[minmax(0,1fr)_minmax(19rem,34%)] xl:grid-rows-[auto_1fr]">
+        <div className="min-w-0 space-y-5 pt-5">
           <section aria-labelledby="order-garments" className="space-y-3">
-            <h2 id="order-garments" className="text-lg font-semibold">Garments</h2>
-            <div className="divide-y border-y">
+            <h2 id="order-garments" className="text-xl font-semibold tracking-tight">Garments</h2>
+            <div className="divide-y border-b">
               {items.map((item) => {
                 const itemStages = (stagesByItemId.get(item.id) ?? []).sort((a, b) => a.sequence_number - b.sequence_number);
                 const workflowInstance = workflowInstanceByItemId.get(item.id);
@@ -307,7 +384,6 @@ export default async function OrderDetailPage({
                 const activeLog = currentStage ? activeLogByStageId.get(currentStage.id) : null;
                 const activeWorker = activeLog ? workerById.get(activeLog.worker_id) : null;
                 const completedStageCount = itemStages.filter((stage) => stage.status === "completed").length;
-                const stageProgress = itemStages.length ? Math.round((completedStageCount / itemStages.length) * 100) : 0;
                 const customerStatus = item.customer_status_id ? customerStatusById.get(item.customer_status_id) : null;
                 const effectiveItemStatus = effectivelyDeliveredItemIds.has(item.id) ? "delivered" : item.item_status;
                 // The final stage's mapping is selected when it becomes ready, before delivery.
@@ -352,39 +428,25 @@ export default async function OrderDetailPage({
                 });
 
                 return (
-                  <div key={item.id} className="min-w-0 py-4">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="break-words font-medium">{item.name} × {item.quantity}</p>
-                        <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                          <ItemTypeIcon
-                            emoji={itemTypeById.get(item.item_type_id)?.icon_emoji}
-                            kind={itemTypeById.get(item.item_type_id)?.icon_kind}
-                            name={itemTypeById.get(item.item_type_id)?.icon_name}
-                            color={itemTypeById.get(item.item_type_id)?.icon_color}
-                          />
-                          {itemTypeById.get(item.item_type_id)?.name ?? "Unknown type"} ·{" "}
-                          {workflowById.get(item.workflow_id)?.name ?? "Unknown workflow"}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge value={currentStage?.status ?? effectiveItemStatus} />
-                      </div>
-                    </div>
-                    {item.description && <p className="mt-2 break-words text-sm text-muted-foreground">{item.description}</p>}
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-                      <div className="min-w-0 space-y-1 text-sm">
-                        <p className="font-medium">{internalStageLabel}</p>
-                        {currentStage && <p className="break-words text-muted-foreground">{activeWorker?.name ?? "Unassigned"}</p>}
+                  <div key={item.id} className="min-w-0 py-3">
+                    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
+                      <div className="min-w-0 space-y-1">
+                        <h3 className="break-words text-base font-semibold sm:text-lg">{item.name} × {item.quantity}</h3>
+                        <div className="flex flex-wrap items-center gap-2 text-sm">
+                          <p className="font-medium">{internalStageLabel}</p>
+                          {(currentStage || internalStageLabel.toLowerCase() !== effectiveItemStatus.replaceAll("_", " ")) && (
+                            <StatusBadge value={currentStage?.status ?? effectiveItemStatus} />
+                          )}
+                        </div>
                       </div>
                       {itemStages.length > 0 && (
                             <Dialog
                               title={`${item.name} workflow`}
-                              description="Move stages, assign workers, complete work, or correct the workflow record."
+                              compactHeader
+                              className="max-w-2xl"
                               placement="side"
                               trigger={
                                 <span className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent">
-                                  <Route className="size-4" aria-hidden="true" />
                                   View workflow
                                 </span>
                               }
@@ -412,27 +474,39 @@ export default async function OrderDetailPage({
                                  canViewContributionAmounts={context.membership.role === "owner_admin"}
                                 history={itemHistory.filter((event) => event.order_item_id === item.id)}
                                 linkedMeasurement={linkedMeasurement ?? null}
+                                linkedStandardSize={linkedStandardSize ?? null}
                                 variant="pane"
                               />
                             </Dialog>
                       )}
                     </div>
                     {itemStages.length > 0 && (
-                      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2">
-                        <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted" aria-hidden="true">
-                          <div className="h-full rounded-full bg-primary" style={{ width: `${stageProgress}%` }} />
+                      <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                        <div className="flex w-36 max-w-full gap-1 sm:w-44" aria-hidden="true">
+                          {itemStages.map((stage) => (
+                            <span key={stage.id} className={`h-1.5 min-w-0 flex-1 rounded-full ${stage.status === "completed" ? "bg-emerald-700 dark:bg-emerald-400" : "bg-muted-foreground/20"}`} />
+                          ))}
                         </div>
-                        <span className="text-xs text-muted-foreground">{completedStageCount}/{itemStages.length} stages complete</span>
+                        <span className="text-sm text-muted-foreground">{completedStageCount} of {itemStages.length} stages complete</span>
                       </div>
                     )}
-                    {(fitReference || attachments.length > 0) && (
-                      <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        {fitReference && <p className="min-w-0 break-words"><span className="font-medium text-foreground">Fit reference</span> · {fitReference}</p>}
-                        {attachments.length > 0 && <p>{attachments.length} {attachments.length === 1 ? "attachment" : "attachments"}</p>}
-                      </div>
-                    )}
-                    <details className="mt-2">
-                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Garment details</summary>
+                    <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                      {currentStage && <p className="min-w-0 break-words">{activeWorker ? `Assigned to ${activeWorker.name}` : "Worker unassigned"}</p>}
+                      {fitReference && <p className="min-w-0 break-words">Fit · {fitReference}</p>}
+                      {attachments.length > 0 && <p>{attachments.length} {attachments.length === 1 ? "attachment" : "attachments"}</p>}
+                    </div>
+                    <details className="mt-1">
+                      <summary className="min-h-9 cursor-pointer py-2 text-sm text-muted-foreground hover:text-foreground">Garment details</summary>
+                    <p className="mt-2 flex items-center gap-1.5 text-sm text-muted-foreground">
+                      <ItemTypeIcon
+                        emoji={itemTypeById.get(item.item_type_id)?.icon_emoji}
+                        kind={itemTypeById.get(item.item_type_id)?.icon_kind}
+                        name={itemTypeById.get(item.item_type_id)?.icon_name}
+                        color={itemTypeById.get(item.item_type_id)?.icon_color}
+                      />
+                      {itemTypeById.get(item.item_type_id)?.name ?? "Unknown type"} · {workflowById.get(item.workflow_id)?.name ?? "Unknown workflow"}
+                    </p>
+                    {item.description && <p className="mt-2 break-words text-sm text-muted-foreground">{item.description}</p>}
                     <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
                       <div>
                         <p className="font-medium">Internal stage</p>
@@ -544,7 +618,7 @@ export default async function OrderDetailPage({
           </section>
           <section aria-labelledby="order-delivery" className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
             <div className="min-w-0 space-y-1">
-              <h2 id="order-delivery" className="text-lg font-semibold">Delivery</h2>
+              <h2 id="order-delivery" className="text-xl font-semibold tracking-tight">Delivery</h2>
               <p className="break-words text-sm">
                 {order.delivery_type ? <span className="capitalize">{order.delivery_type.replaceAll("_", " ")}</span>
                   : <span className="font-medium text-amber-800 dark:text-amber-300">Not assigned</span>}
@@ -564,236 +638,173 @@ export default async function OrderDetailPage({
                   entryPoint="promisedDate"
                 />
               )}
-              {!isShopify && <Button asChild variant="outline"><Link href={trackingPath}>Open tracking</Link></Button>}
+              {!isShopify && <Button asChild variant="link" className="px-1 underline underline-offset-4"><Link href={trackingPath}>Open tracking</Link></Button>}
             </div>
           </section>
         </div>
 
-        <aside aria-label="Order summary" className="min-w-0 space-y-4 rounded-md bg-muted/50 p-4 xl:sticky xl:top-24">
-          <h2 className="text-lg font-semibold">Order summary</h2>
-          <dl className="space-y-2 text-sm tabular-nums">
-            {isShopify ? <>
-              {shopifyPayment?.availability === "available" ? <>
-                <div className="flex justify-between gap-3"><dt>Shopify total</dt><dd className="break-words text-right font-medium">{shopifyPayment.currency} {shopifyPayment.amounts.total}</dd></div>
-                <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right font-medium">{shopifyPayment.statusLabel}</dd></div>
-              </> : <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right">Unavailable</dd></div>}
-            </> : <>
-              <div className="flex justify-between gap-3"><dt>Subtotal</dt><dd>{formatRupees(order.subtotal)}</dd></div>
-              {order.discount_amount > 0 && <div className="flex justify-between gap-3"><dt>Discount</dt><dd>{formatRupees(order.discount_amount)}</dd></div>}
-              <div className="flex justify-between gap-3"><dt>GST</dt><dd>{formatRupees(order.gst_amount)}</dd></div>
-              <div className="flex justify-between gap-3 border-t pt-2 font-semibold"><dt>Total</dt><dd>{formatRupees(order.total_amount)}</dd></div>
-              <div className="flex justify-between gap-3"><dt>Paid</dt><dd>{formatRupees(order.amount_paid)}</dd></div>
-              <div className="flex justify-between gap-3 border-t pt-2 font-semibold"><dt>Balance due</dt><dd>{formatRupees(outstandingAmount)}</dd></div>
-            </>}
-          </dl>
-          {!isShopify && canManageOrders && outstandingAmount > 0 && (
-            <AddPaymentDialog orderId={order.id} outstandingAmount={outstandingAmount} paymentModes={paymentModes} />
-          )}
-          {latestPayment && (
-            <p className="break-words text-xs text-muted-foreground">
-              Last payment · {formatRupees(latestPayment.amount)}
-              {latestPayment.payment_mode_id && paymentModeById.has(latestPayment.payment_mode_id)
-                ? ` via ${paymentModeById.get(latestPayment.payment_mode_id)?.name}`
-                : null}
-              {" · "}{orderDateFormatter.format(new Date(latestPayment.payment_date))}
-            </p>
-          )}
-          <details className="border-t">
-            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{isShopify ? "Shopify payment details" : "View payment history"}</summary>
-            {isShopify ? <ShopifyPaymentPanel payment={shopifyPayment ?? { availability: "unavailable" }} /> : (
-            <div className="space-y-4 pb-4 text-sm">
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Subtotal</p>
-                  <p className="text-muted-foreground">₹{formatMoney(order.subtotal)}</p>
+        <aside aria-label="Order summary" className="min-w-0 border-b py-5 xl:col-start-2 xl:row-start-1 xl:row-span-2 xl:border-b-0 xl:border-l xl:pl-6">
+          <div className="space-y-4 xl:sticky xl:top-24">
+            <h2 className="text-xl font-semibold tracking-tight">Order summary</h2>
+            <dl className="text-sm tabular-nums [&>div]:py-2 [&>div+div]:border-t">
+              {isShopify ? <>
+                {shopifyPayment?.availability === "available" ? <>
+                  <div className="flex justify-between gap-3"><dt>Shopify total</dt><dd className="break-words text-right font-medium">{shopifyPayment.currency} {shopifyPayment.amounts.total}</dd></div>
+                  <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right font-medium">{shopifyPayment.statusLabel}</dd></div>
+                </> : <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right">Unavailable</dd></div>}
+              </> : <>
+                <div className="flex justify-between gap-3"><dt>Subtotal</dt><dd>{formatRupees(order.subtotal)}</dd></div>
+                {order.discount_amount > 0 && <div className="flex justify-between gap-3"><dt>Discount</dt><dd>{formatRupees(order.discount_amount)}</dd></div>}
+                <div className="flex justify-between gap-3"><dt>GST</dt><dd>{formatRupees(order.gst_amount)}</dd></div>
+                <div className="flex justify-between gap-3 font-medium"><dt>Total</dt><dd>{formatRupees(order.total_amount)}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Paid</dt><dd>{formatRupees(order.amount_paid)}</dd></div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 font-semibold">
+                  <dt className="text-base">Balance due</dt><dd className="text-xl tracking-tight">{formatRupees(outstandingAmount)}</dd>
                 </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Discount</p>
-                  <p className="text-muted-foreground">₹{formatMoney(order.discount_amount)}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Total</p>
-                  <p className="text-muted-foreground">₹{formatMoney(order.total_amount)}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">GST treatment</p>
-                  <p className="text-muted-foreground">{gstTreatmentLabels[order.gst_treatment]}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Taxable</p>
-                  <p className="text-muted-foreground">₹{formatMoney(order.taxable_amount)}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">GST</p>
-                  <p className="text-muted-foreground">
-                    ₹{formatMoney(order.gst_amount)}
-                    {order.gst_rate > 0 ? ` at ${order.gst_rate}%` : ""}
-                  </p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Paid</p>
-                  <p className="text-muted-foreground">₹{formatMoney(order.amount_paid)}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Outstanding</p>
-                  <p className="text-muted-foreground">₹{formatMoney(outstandingAmount)}</p>
-                </div>
-                <div>
-                  <p className="text-xs font-medium text-muted-foreground">Status</p>
-                  <StatusBadge value={order.payment_status} />
-                </div>
-              </div>
-              <Separator />
-              <div className="overflow-hidden rounded-md border">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-muted text-xs text-muted-foreground">
-                    <tr>
-                      <th className="px-3 py-2 font-medium">Date</th>
-                      <th className="px-3 py-2 font-medium">Mode</th>
-                      <th className="px-3 py-2 text-right font-medium">Amount</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {payments.slice(0, 4).map((payment) => (
-                      <tr key={payment.id} className="border-t">
-                        <td className="px-3 py-2">{payment.payment_date}</td>
-                        <td className="px-3 py-2 text-muted-foreground">
-                          {payment.payment_mode_id ? paymentModeById.get(payment.payment_mode_id)?.name ?? "Unknown" : "No mode"}
-                        </td>
-                        <td className="px-3 py-2 text-right font-medium">₹{formatMoney(payment.amount)}</td>
-                      </tr>
-                    ))}
-                    {!payments.length ? (
-                      <tr>
-                        <td className="px-3 py-3 text-muted-foreground" colSpan={3}>
-                          No payments recorded yet.
-                        </td>
-                      </tr>
-                    ) : null}
-                  </tbody>
-                </table>
-              </div>
-              {payments.length > 4 ? (
-                <details>
-                  <summary className="cursor-pointer text-sm font-medium underline-offset-4 hover:underline">Transaction log</summary>
-                  <div className="mt-3 space-y-2">
-                    {payments.map((payment) => (
-                      <div key={payment.id} className="rounded-md border p-3">
-                        <div className="flex justify-between gap-3">
-                          <p className="font-medium">₹{formatMoney(payment.amount)}</p>
-                          <p className="text-muted-foreground">{payment.payment_date}</p>
-                        </div>
-                        <p className="text-muted-foreground">
-                          {payment.payment_mode_id ? paymentModeById.get(payment.payment_mode_id)?.name ?? "Unknown mode" : "No mode"}
-                          {payment.reference_number ? ` · ${payment.reference_number}` : ""}
-                        </p>
-                        {payment.notes ? <p className="text-muted-foreground">{payment.notes}</p> : null}
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              ) : null}
-            </div>
-
+              </>}
+            </dl>
+            {!isShopify && canManageOrders && outstandingAmount > 0 && (
+              <AddPaymentDialog orderId={order.id} outstandingAmount={outstandingAmount} paymentModes={paymentModes} />
             )}
-          </details>
-        </aside>
-      </div>
-
-      <details className="border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Order information</summary>
-        <dl className="grid gap-4 pb-4 text-sm sm:grid-cols-3">
-          <div><dt className="text-muted-foreground">Order date</dt><dd>{order.order_date}</dd></div>
-          <div><dt className="text-muted-foreground">Production complete</dt><dd>{productionCompleteItems}/{items.length} garments</dd></div>
-          <div><dt className="text-muted-foreground">Delivered</dt><dd>{deliveredItems}/{items.length} garments</dd></div>
-          {isShopify && <div><dt className="text-muted-foreground">Production merchandise</dt><dd>{formatRupees(order.total_amount)} · excludes shipping and tax</dd></div>}
-          {order.notes && <div className="sm:col-span-3"><dt className="text-muted-foreground">Notes</dt><dd className="whitespace-pre-wrap break-words">{order.notes}</dd></div>}
-        </dl>
-      </details>
-      {retainedSource && <details className="border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Shopify order details</summary>
-        <ShopifyImportedOrder order={retainedSource} embedded />
-      </details>}
-      {!isShopify && <details className="border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
-          Customer messages
-          {latestMessage && <span className="ml-2 break-words text-xs font-normal text-muted-foreground">
-            {messagePurpose(latestMessage.trigger_type)} · {latestMessage.status.replaceAll("_", " ")}
-          </span>}
-        </summary>
-        <Card>
-        <CardHeader>
-          <div className="flex flex-col justify-between gap-3 md:flex-row md:items-start">
-            <div>
-              <CardTitle>Queue a message</CardTitle>
-              <CardDescription>
-                Queue dry-run tracking links and payment reminders. Live WhatsApp/email sending is still disabled.
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <OrderMessageDialog
-                channel="whatsapp"
-                customer={customer}
-                order={order}
-                tenant={context.tenant}
-                trackingUrl={trackingPath}
-                triggerType="manual_tracking_link"
-              />
-              <OrderMessageDialog
-                channel="email"
-                customer={customer}
-                order={order}
-                tenant={context.tenant}
-                trackingUrl={trackingPath}
-                triggerType="manual_tracking_link"
-              />
-              {outstandingAmount > 0 ? (
-                <>
-                  <OrderMessageDialog
-                    channel="whatsapp"
-                    customer={customer}
-                    order={order}
-                    tenant={context.tenant}
-                    trackingUrl={trackingPath}
-                    triggerType="manual_payment_reminder"
-                  />
-                  <OrderMessageDialog
-                    channel="email"
-                    customer={customer}
-                    order={order}
-                    tenant={context.tenant}
-                    trackingUrl={trackingPath}
-                    triggerType="manual_payment_reminder"
-                  />
-                </>
-              ) : null}
-            </div>
-          </div>
-        </CardHeader>
-        {orderMessages.length ? (
-          <CardContent className="border-t pt-4">
-            <div className="space-y-3">
-              <p className="text-sm font-medium">Recent message history</p>
-              <div className="grid gap-3 lg:grid-cols-2">
-                {orderMessages.slice(0, 4).map((message) => (
-                  <div key={message.id} className="rounded-md border bg-muted/10 p-3 text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-medium">{messagePurpose(message.trigger_type)}</p>
-                      <Badge variant="neutral">{message.status}</Badge>
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {message.channel} · {message.recipient_phone ?? message.recipient_email} · {new Date(message.created_at).toLocaleString("en-IN")}
-                    </p>
-                    <p className="mt-2 line-clamp-2 text-muted-foreground">{message.body_text}</p>
+            {latestPayment && (
+              <p className="break-words text-sm text-muted-foreground">
+                Last payment · {formatRupees(latestPayment.amount)}
+                {latestPayment.payment_mode_id && paymentModeById.has(latestPayment.payment_mode_id)
+                  ? ` via ${paymentModeById.get(latestPayment.payment_mode_id)?.name}`
+                  : null}
+                {" · "}{orderDateFormatter.format(new Date(latestPayment.payment_date))}
+              </p>
+            )}
+            <details>
+              <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium underline underline-offset-4">{isShopify ? "Shopify payment details" : "View payment history"}</summary>
+              {isShopify ? <ShopifyPaymentPanel payment={shopifyPayment ?? { availability: "unavailable" }} /> : (
+              <div className="space-y-4 pb-4 text-sm">
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Subtotal</p>
+                    <p className="text-muted-foreground">₹{formatMoney(order.subtotal)}</p>
                   </div>
-                ))}
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Discount</p>
+                    <p className="text-muted-foreground">₹{formatMoney(order.discount_amount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Total</p>
+                    <p className="text-muted-foreground">₹{formatMoney(order.total_amount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">GST treatment</p>
+                    <p className="text-muted-foreground">{gstTreatmentLabels[order.gst_treatment]}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Taxable</p>
+                    <p className="text-muted-foreground">₹{formatMoney(order.taxable_amount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">GST</p>
+                    <p className="text-muted-foreground">
+                      ₹{formatMoney(order.gst_amount)}
+                      {order.gst_rate > 0 ? ` at ${order.gst_rate}%` : ""}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Paid</p>
+                    <p className="text-muted-foreground">₹{formatMoney(order.amount_paid)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Outstanding</p>
+                    <p className="text-muted-foreground">₹{formatMoney(outstandingAmount)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs font-medium text-muted-foreground">Status</p>
+                    <StatusBadge value={order.payment_status} />
+                  </div>
+                </div>
+                <Separator />
+                <div className="overflow-hidden rounded-md border">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-muted text-xs text-muted-foreground">
+                      <tr>
+                        <th className="px-3 py-2 font-medium">Date</th>
+                        <th className="px-3 py-2 font-medium">Mode</th>
+                        <th className="px-3 py-2 text-right font-medium">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {payments.slice(0, 4).map((payment) => (
+                        <tr key={payment.id} className="border-t">
+                          <td className="px-3 py-2">{payment.payment_date}</td>
+                          <td className="px-3 py-2 text-muted-foreground">
+                            {payment.payment_mode_id ? paymentModeById.get(payment.payment_mode_id)?.name ?? "Unknown" : "No mode"}
+                          </td>
+                          <td className="px-3 py-2 text-right font-medium">₹{formatMoney(payment.amount)}</td>
+                        </tr>
+                      ))}
+                      {!payments.length ? (
+                        <tr>
+                          <td className="px-3 py-3 text-muted-foreground" colSpan={3}>
+                            No payments recorded yet.
+                          </td>
+                        </tr>
+                      ) : null}
+                    </tbody>
+                  </table>
+                </div>
+                {payments.length > 4 ? (
+                  <details>
+                    <summary className="cursor-pointer text-sm font-medium underline-offset-4 hover:underline">Transaction log</summary>
+                    <div className="mt-3 space-y-2">
+                      {payments.map((payment) => (
+                        <div key={payment.id} className="rounded-md border p-3">
+                          <div className="flex justify-between gap-3">
+                            <p className="font-medium">₹{formatMoney(payment.amount)}</p>
+                            <p className="text-muted-foreground">{payment.payment_date}</p>
+                          </div>
+                          <p className="text-muted-foreground">
+                            {payment.payment_mode_id ? paymentModeById.get(payment.payment_mode_id)?.name ?? "Unknown mode" : "No mode"}
+                            {payment.reference_number ? ` · ${payment.reference_number}` : ""}
+                          </p>
+                          {payment.notes ? <p className="text-muted-foreground">{payment.notes}</p> : null}
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                ) : null}
               </div>
-            </div>
-          </CardContent>
-        ) : null}
 
-        </Card>
-      </details>}
+              )}
+            </details>
+          </div>
+        </aside>
+        <div className="min-w-0 xl:col-start-1">
+          {!isShopify && <details className="group border-b">
+            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-4 [&::-webkit-details-marker]:hidden">
+              <span className="min-w-0">
+                <span className="block text-xl font-semibold tracking-tight">Customer messages</span>
+                {latestMessage && <span className="mt-1 block break-words text-sm text-muted-foreground">
+                  Last update · {messagePurpose(latestMessage.trigger_type)} · {latestMessage.status.replaceAll("_", " ")}
+                </span>}
+              </span>
+              <ChevronDown className="size-4 shrink-0 transition-transform group-open:rotate-180" aria-hidden="true" />
+            </summary>
+            {customerMessages}
+          </details>}
+          <details className="border-b">
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Order information</summary>
+            <dl className="grid gap-4 pb-4 text-sm sm:grid-cols-3">
+              <div><dt className="text-muted-foreground">Order date</dt><dd>{order.order_date}</dd></div>
+              <div><dt className="text-muted-foreground">Production complete</dt><dd>{productionCompleteItems}/{items.length} garments</dd></div>
+              <div><dt className="text-muted-foreground">Delivered</dt><dd>{deliveredItems}/{items.length} garments</dd></div>
+              {isShopify && <div><dt className="text-muted-foreground">Production merchandise</dt><dd>{formatRupees(order.total_amount)} · excludes shipping and tax</dd></div>}
+              {order.notes && <div className="sm:col-span-3"><dt className="text-muted-foreground">Notes</dt><dd className="whitespace-pre-wrap break-words">{order.notes}</dd></div>}
+            </dl>
+          </details>
+          {retainedSource && <details className="border-b">
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Shopify order details</summary>
+            <ShopifyImportedOrder order={retainedSource} embedded />
+          </details>}
+        </div>
+      </div>
     </div>
   );
 }

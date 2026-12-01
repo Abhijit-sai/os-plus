@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowUpRight, CheckCircle2 } from "lucide-react";
+import { ArrowUpRight, CalendarDays, CheckCircle2, ChevronDown, UserRound } from "lucide-react";
 
 import {
   initializeItemWorkflowAction,
@@ -18,6 +18,7 @@ import type {
   ItemStageWorkLog,
   ItemTypeStageContributionRule,
   ItemType,
+  ItemTypeStandardSize,
   Json,
   Order,
   OrderItem,
@@ -219,6 +220,7 @@ export function ItemWorkflowPanel({
   canViewContributionAmounts,
   history,
   linkedMeasurement,
+  linkedStandardSize,
   shopifySummary = null,
   variant = "page"
 }: {
@@ -243,6 +245,7 @@ export function ItemWorkflowPanel({
   canViewContributionAmounts: boolean;
   history: ItemHistory[];
   linkedMeasurement?: CustomerMeasurement | null;
+  linkedStandardSize?: ItemTypeStandardSize | null;
   shopifySummary?: ShopifyOperationalSummary | null;
   variant?: "page" | "pane";
 }) {
@@ -261,15 +264,26 @@ export function ItemWorkflowPanel({
     workerWorkgroupIdsByWorkerId.set(mapping.worker_id, existing);
   });
 
-  const openStages = stageInstances.filter((stage) => ["ready_to_start", "in_progress", "paused", "blocked"].includes(stage.status));
+  const orderedStages = [...stageInstances].sort((a, b) => a.sequence_number - b.sequence_number);
+  const openStages = orderedStages.filter((stage) => ["ready_to_start", "in_progress", "paused", "blocked"].includes(stage.status));
   const activeStage = openStages.find((stage) => stage.id === workflowInstance?.current_stage_instance_id) ?? openStages[0];
+  const nextStage = activeStage && orderedStages.find((stage) =>
+    stage.sequence_number > activeStage.sequence_number && !["completed", "skipped"].includes(stage.status)
+  );
+  const activeWorkerIds = new Set(workLogs
+    .filter((log) => log.stage_instance_id === activeStage?.id && log.status === "in_progress")
+    .map((log) => log.worker_id));
+  const activeWorkerNames = Array.from(activeWorkerIds, (id) => workerById.get(id)?.name ?? "Worker");
   const completedStageCount = stageInstances.filter((stage) => stage.status === "completed").length;
-  const progress = stageInstances.length ? Math.round((completedStageCount / stageInstances.length) * 100) : 0;
   const hasStartedWork =
     workflowInstance?.status !== "not_started" ||
     stageInstances.some((stage) => Boolean(stage.started_at) || !["not_started", "ready_to_start"].includes(stage.status)) ||
     Boolean(workLogs.length);
-  const linkedMeasurementEntries = linkedMeasurement ? getMeasurementEntries(linkedMeasurement.measurement_data_json) : [];
+  const fitReference = linkedStandardSize
+    ? `${linkedStandardSize.size_label} standard size`
+    : linkedMeasurement?.reference_name?.trim() || (linkedMeasurement ? "Saved measurements" : null);
+  const measurementEntries = getMeasurementEntries(linkedStandardSize?.measurement_data_json ?? linkedMeasurement?.measurement_data_json ?? null);
+  const fitPreview = measurementEntries.slice(0, 2).map(([label, value]) => `${label} ${value}`).join(" · ");
   const isShopify = order?.source === "shopify";
   const referenceOrderId = order?.reference_order_id?.trim();
   const productionHeld = isShopify && shopifySummary?.held !== false;
@@ -327,16 +341,16 @@ export function ItemWorkflowPanel({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-        <div>
-          <h2 className={variant === "pane" ? "text-lg font-semibold leading-tight" : "text-2xl font-semibold tracking-tight"}>{item.name}</h2>
-          {referenceOrderId && (
-            <p className="text-sm font-medium [overflow-wrap:anywhere]">Ref {referenceOrderId}</p>
-          )}
-          <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+    <div className="max-w-4xl space-y-5">
+      <div className={`flex flex-wrap items-start justify-between gap-x-4 gap-y-3 ${variant === "pane" ? "pr-11" : ""}`}>
+        <div className="min-w-0 space-y-1">
+          <h2 className="break-words text-2xl font-semibold tracking-tight">{item.name}</h2>
+          <p className="text-sm [overflow-wrap:anywhere]">
+            {referenceOrderId && <>Ref {referenceOrderId} · </>}{order?.order_number ?? "Unknown order"}
+          </p>
+          <p className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
             <ItemTypeIcon emoji={itemType?.icon_emoji} kind={itemType?.icon_kind} name={itemType?.icon_name} color={itemType?.icon_color} />
-            {order?.order_number ?? "Unknown order"} · {itemType?.name ?? "Unknown type"} · {workflow?.name ?? "Unknown workflow"}
+            <span className="break-words">{itemType?.name ?? "Unknown type"} · {workflow?.name ?? "Unknown workflow"}</span>
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -373,43 +387,77 @@ export function ItemWorkflowPanel({
         </Card>
       ) : null}
 
-      <section aria-label="Current work" className="space-y-4 border-y py-4">
-        <dl className="grid grid-cols-2 gap-3 text-sm">
-          <div><dt className="text-muted-foreground">Current stage</dt><dd className="mt-1 break-words font-semibold">{activeStageName ?? "None"}</dd></div>
-          <div><dt className="text-muted-foreground">Due</dt><dd className="mt-1 font-semibold">{dueDate}</dd></div>
-        </dl>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
-          {productionHeld ? <span className="font-semibold">On hold</span>
-            : blocked ? <span className="font-semibold text-amber-800 dark:text-amber-300">Blocked</span>
-              : <StatusBadge value={workStatus} />}
-          <p className="text-muted-foreground">{completedStageCount}/{stageInstances.length} stages · {progress}%</p>
+      <section aria-label="Current work" className="space-y-3 rounded-lg border bg-card p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-3">
+          <div className="min-w-0 space-y-2">
+            <p className="text-sm text-muted-foreground">Current stage</p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h3 className="break-words text-xl font-semibold tracking-tight">{activeStageName ?? "No active stage"}</h3>
+              {productionHeld ? <StatusBadge value="on hold" />
+                : <StatusBadge value={blocked ? "blocked" : workStatus} />}
+            </div>
+            <div className="flex flex-wrap items-start gap-x-4 gap-y-1 text-sm text-muted-foreground">
+              {activeStage && <p className="flex min-w-0 items-start gap-1.5">
+                <UserRound className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                <span className="break-words">Worker · {activeWorkerNames.join(", ") || "Unassigned"}</span>
+              </p>}
+              <p className="flex items-center gap-1.5"><CalendarDays className="size-4" aria-hidden="true" /> Due <span>{dueDate}</span></p>
+            </div>
+          </div>
+          {!blocked && activeStage && stageEditor(activeStage, true)}
         </div>
         {blocked && !productionHeld && <p className="break-words text-sm">{blockerNote || "No blocker reason has been recorded."}</p>}
         {!blocked && !productionHeld && activeStage?.status === "in_progress" && activeStage.started_at && (
           <p className="text-sm text-muted-foreground">Started {formatDateTime(activeStage.started_at)}</p>
         )}
         {reviewFit && <Button asChild variant="outline" className="min-h-11 w-full sm:w-auto"><a href={"#" + fitId}>Review measurements</a></Button>}
-        {!blocked && activeStage && stageEditor(activeStage, true)}
       </section>
 
-      <details id={fitId} open={reviewFit || undefined} className="scroll-mt-24 border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Measurement reference</summary>
+      <section aria-label="Workflow stages" className="space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h3 className="text-lg font-semibold">Workflow</h3>
+          {orderedStages.length > 0 && <p className="text-sm text-muted-foreground">{completedStageCount} of {orderedStages.length} stages complete</p>}
+        </div>
+        {orderedStages.length > 0 ? (
+          <ol className="space-y-0.5" role="list">
+            {orderedStages.map((stage) => {
+              const current = stage.id === activeStage?.id;
+              return (
+                <li key={stage.id} aria-current={current ? "step" : undefined} className={`flex min-h-9 items-center gap-2.5 rounded-md px-2 text-sm ${current ? "bg-muted font-semibold" : ""}`}>
+                  {stage.status === "completed" ? (
+                    <CheckCircle2 className="size-4 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                  ) : <span className={`size-3.5 shrink-0 rounded-full border ${current ? "border-[5px] border-primary" : "border-muted-foreground/50"}`} aria-hidden="true" />}
+                  <span className="min-w-0 break-words">{stageById.get(stage.stage_master_id)?.name ?? "Unknown stage"}</span>
+                  {stage.id === nextStage?.id
+                    ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">Next</span>
+                    : ["completed", "skipped", "blocked"].includes(stage.status) && <span className="ml-auto text-xs"><StatusBadge value={stage.status} /></span>}
+                </li>
+              );
+            })}
+          </ol>
+        ) : <p className="text-sm text-muted-foreground">No stages have been created for this item.</p>}
+      </section>
+
+      <details id={fitId} open={reviewFit || undefined} className="group scroll-mt-6 border-y">
+        <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3 text-sm [&::-webkit-details-marker]:hidden">
+          <span className="min-w-0">
+            <span className="block font-semibold">Fit reference</span>
+            {fitReference && <span className="mt-1 block break-words text-muted-foreground">{fitReference}{fitPreview && ` · ${fitPreview}`}</span>}
+          </span>
+          <span className="inline-flex items-center gap-1.5 underline underline-offset-4">
+            View measurements <ChevronDown className="size-4 transition-transform group-open:rotate-180" aria-hidden="true" />
+          </span>
+        </summary>
         <div className="pb-4">
-          {linkedMeasurement ? (
+          {fitReference ? (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <p className="font-medium">{linkedMeasurement.reference_name ?? itemType?.name ?? "Customer measurement"}</p>
-                  <p className="text-sm text-muted-foreground">
-                    Updated {formatDateTime(linkedMeasurement.updated_at)}
-                    {linkedMeasurement.notes ? ` · ${linkedMeasurement.notes}` : ""}
-                  </p>
-                </div>
-                {linkedMeasurement.is_default ? <span className="rounded-full bg-neutral-950 px-2 py-1 text-xs text-white">default</span> : null}
-              </div>
-              {linkedMeasurementEntries.length ? (
+              <p className="break-words text-sm text-muted-foreground">
+                Updated {formatDateTime(linkedStandardSize?.updated_at ?? linkedMeasurement?.updated_at ?? null)}
+                {!linkedStandardSize && linkedMeasurement?.notes ? ` · ${linkedMeasurement.notes}` : ""}
+              </p>
+              {measurementEntries.length ? (
                 <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                  {linkedMeasurementEntries.map(([key, value]) => (
+                  {measurementEntries.map(([key, value]) => (
                     <div key={key} className="rounded-md bg-muted px-3 py-2 text-sm">
                       <span className="font-medium">{key}</span>
                       <span className="text-muted-foreground">: {value}</span>
@@ -427,14 +475,14 @@ export function ItemWorkflowPanel({
       </details>
 
       <details className="border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">View all stages</summary>
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Stage records and contributions</summary>
         <Card>
           <CardHeader>
             <CardTitle>Workflow Stages</CardTitle>
             <CardDescription>Move the item through stages or correct the operational record.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {stageInstances.map((stageInstance) => {
+            {orderedStages.map((stageInstance) => {
               const stage = stageById.get(stageInstance.stage_master_id);
               const activeLog = activeLogsByStageId.get(stageInstance.id);
               const stageWorkgroupIds = stageWorkgroups.filter((mapping) => mapping.stage_master_id === stageInstance.stage_master_id).map((mapping) => mapping.workgroup_id);
@@ -480,7 +528,7 @@ export function ItemWorkflowPanel({
       </details>
 
       <details className="border-b">
-        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">View history</summary>
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">History</summary>
         <Card>
           <CardHeader>
             <CardTitle>Recent History</CardTitle>

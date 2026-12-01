@@ -177,7 +177,8 @@ export async function getProductionItemPageData(itemId: string) {
     contributionRules,
     contributionCorrections,
     history,
-    linkedMeasurement
+    linkedMeasurement,
+    linkedStandardSize
   ] =
     await Promise.all([
       supabase
@@ -261,6 +262,16 @@ export async function getProductionItemPageData(itemId: string) {
             .eq("id", item.data.customer_measurement_id)
             .is("deleted_at", null)
             .maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
+      item.data.standard_size_id
+        ? supabase
+            .from("item_type_standard_sizes")
+            .select("*")
+            .eq("tenant_id", context.tenant.id)
+            .eq("item_type_id", item.data.item_type_id)
+            .eq("id", item.data.standard_size_id)
+            .is("deleted_at", null)
+            .maybeSingle()
         : Promise.resolve({ data: null, error: null })
     ]);
 
@@ -281,7 +292,8 @@ export async function getProductionItemPageData(itemId: string) {
     contributionRules,
     contributionCorrections,
     history,
-    linkedMeasurement
+    linkedMeasurement,
+    linkedStandardSize
   ]) {
     if (result.error) {
       throw new Error(`Unable to load production item detail: ${result.error.message}`);
@@ -320,6 +332,7 @@ export async function getProductionItemPageData(itemId: string) {
     canCorrectCompletedContributions: canViewContributionAmounts,
     canViewContributionAmounts,
     history: canViewContributionAmounts ? (history.data ?? []) as ItemHistory[] : (history.data ?? []).map((event): ItemHistory => ({ ...event, new_value_json: null, old_value_json: null })),
-    linkedMeasurement: linkedMeasurement.data
+    linkedMeasurement: linkedMeasurement.data,
+    linkedStandardSize: linkedStandardSize.data
   };
 }

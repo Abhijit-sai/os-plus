@@ -27,7 +27,7 @@ const children = ({ children }) => children;
 const imports = {
   "@/lib/permissions/roles": { hasPermission },
   "next/link": { __esModule: true, default: ({ children, ...props }) => React.createElement("a", props, children) },
-  "lucide-react": { Route: () => null, Search: () => null, Plus: () => null, ArrowUpRight: () => null },
+  "lucide-react": { ChevronDown: () => null, Search: () => null, Plus: () => null, ArrowUpRight: () => null },
   "@/components/ui/card": Object.fromEntries(["Card", "CardContent", "CardDescription", "CardHeader", "CardTitle"].map(name => [name, children])),
   "@/components/ui/button": { Button: children },
   "@/components/ui/badge": { Badge: children },

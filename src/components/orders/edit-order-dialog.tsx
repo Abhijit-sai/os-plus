@@ -121,7 +121,7 @@ export function EditOrderDialog({
       description={settingPromisedDate ? order.order_number : "Correct order details and item references."}
       placement="side"
       trigger={
-        <span className="inline-flex h-10 items-center justify-center gap-2 rounded-md border bg-background px-4 text-sm font-medium hover:bg-accent">
+        <span className={`inline-flex h-10 items-center justify-center gap-2 rounded-md px-2 text-sm font-medium ${settingPromisedDate ? "underline underline-offset-4" : "text-muted-foreground hover:bg-accent hover:text-foreground"}`}>
           {!settingPromisedDate && <Pencil className="size-4" aria-hidden="true" />}
           {settingPromisedDate ? "Set promised date" : "Edit order"}
         </span>

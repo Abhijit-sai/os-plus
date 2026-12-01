@@ -24,6 +24,7 @@ export function Dialog({
   description,
   children,
   className,
+  compactHeader = false,
   placement = "center",
   side = "right",
   open,
@@ -38,6 +39,7 @@ export function Dialog({
     | React.ReactNode
     | ((controls: { close: () => void }) => React.ReactNode);
   className?: string;
+  compactHeader?: boolean;
   placement?: "center" | "side";
   side?: "left" | "right";
   open?: boolean;
@@ -171,8 +173,8 @@ export function Dialog({
               className,
             )}
           >
-            <div className="mb-4 flex items-start justify-between gap-4">
-              <div>
+            <div className={compactHeader ? "absolute right-4 top-4 z-10 sm:right-5 sm:top-5" : "mb-4 flex items-start justify-between gap-4"}>
+              <div className={compactHeader ? "sr-only" : undefined}>
                 <h2 id={titleId} className="text-lg font-semibold leading-tight">{title}</h2>
                 {description ? (
                   <p id={descriptionId} className="mt-1 text-sm text-muted-foreground">
