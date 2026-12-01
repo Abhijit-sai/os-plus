@@ -2,7 +2,6 @@
 import { useActionState, useId, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { shopifyDefaultWorkflow, shopifyDraftSetupMissing, shopifyGarmentType, type ShopifyDraftSetup, type ShopifyDraftSetupView, type ShopifyDraftActionState } from "@/integrations/shopify/draft-setup";
 import { ShopifyImagePreview } from "@/components/orders/shopify-image-preview";
 import type { ShopifyImageReference } from "@/integrations/shopify/image-reference";
@@ -46,7 +45,7 @@ function Choice({label,kind,orderId,value,onChange,initial,itemTypeId,disabled,s
     </div>;
 }
 
-export function ShopifyDraftSetupForm({view,lines,sourceCustomerName,submitAction,searchOptions}:{view:ShopifyDraftSetupView;sourceCustomerName?:string|null;lines:Array<{id:string;title:string;variant:string|null;quantity:number;
+export function ShopifyDraftSetupForm({view,lines,sourceCustomerName,productionHoldReason,submitAction,searchOptions}:{view:ShopifyDraftSetupView;sourceCustomerName?:string|null;productionHoldReason?:string;lines:Array<{id:string;title:string;variant:string|null;quantity:number;
   image?:ShopifyImageReference|null;sku?:string|null;unitCurrency?:string;unitPrice?:string;currentLineSubtotal?:string;currentQuantity?:number;properties?:Array<{name:string;value:string}>}>;
   submitAction:(state:ShopifyDraftActionState,form:FormData)=>Promise<ShopifyDraftActionState>;searchOptions:SearchOptions}){
   const router=useRouter();
@@ -75,6 +74,8 @@ export function ShopifyDraftSetupForm({view,lines,sourceCustomerName,submitActio
   const intents=useRef<Partial<Record<"save"|"start"|"complete",{intent:string;key:string;completionKey?:string}>>>({});
   const serialized=JSON.stringify(choices);
   const dirty=saved!==serialized,missing=shopifyDraftSetupMissing(choices);
+  const [lastReviewed, setLastReviewed] = useState(serialized);
+  const hasEdits = lastReviewed !== serialized;
   const [state,action,pending]=useActionState(async(previous:ShopifyDraftActionState,form:FormData)=>{
     const operation=form.get("action")==="save"?"save":dirty||!setupId?"start":"complete";
     const saveBody={orderId:view.orderId,sourceRevisionId:view.sourceRevisionId,expectedVersion:version,choices};
@@ -96,6 +97,7 @@ export function ShopifyDraftSetupForm({view,lines,sourceCustomerName,submitActio
         setVersion(result.version);
         setSetupId(result.setupId);
         setSaved(serialized);
+        setLastReviewed(serialized);
         delete intents.current.save;
         if(request.completionKey)intents.current.complete={
           intent:JSON.stringify({...completeBody,setupId:result.setupId}),key:request.completionKey,
@@ -107,80 +109,184 @@ export function ShopifyDraftSetupForm({view,lines,sourceCustomerName,submitActio
       return {status:"error" as const,message:"Could not confirm the result. Retry the same action to recover it."};
     }
   },{status:"idle",message:""});
-  const pendingActions=[
-    ...(!choices.customerId?[{target:`${formId}-customer`,label:"Choose a customer"}]:[]),
-    ...choices.lines.flatMap((line,index)=>[
-      ...(!line.itemTypeId?[{target:`${formId}-line-${index}`,label:`${lines[index].title}: choose garment type`}]:[]),
-      ...(!line.workflowId?[{target:`${formId}-line-${index}`,label:`${lines[index].title}: choose workflow`}]:[]),
-    ]),
+  const disabled = pending || state.status === "complete";
+  const [firstIssue] = useState(() => !choices.customerId ? "customer" : choices.lines.find(line => !line.itemTypeId || !line.workflowId)?.lineGid);
+  const [choiceNames, setChoiceNames] = useState<Record<string, string>>({});
+  const pendingActions = [
+    ...(!choices.customerId ? [{ target: formId + "-customer", label: "Choose a customer" }] : []),
+    ...choices.lines.flatMap((line, index) =>
+      !line.itemTypeId || !line.workflowId
+        ? [{ target: formId + "-line-" + index, label: lines[index].title + ": " + (!line.itemTypeId ? "choose garment type" : "choose workflow") }]
+        : []),
   ];
-  function lineChange(index:number,patch:Partial<ShopifyDraftSetup["lines"][number]>){setChoices(c=>({...c,lines:c.lines.map((x,i)=>i===index?{...x,...patch}:x)}));}
-  const disabled=pending||state.status==="complete";
-  return <form action={action} onReset={event=>event.preventDefault()} className="space-y-5" aria-busy={pending}>
-    <Card id={`${formId}-pending`} className="scroll-mt-28"><CardHeader><CardTitle>Pending actions</CardTitle>
-      <p className="text-sm text-muted-foreground">Complete the missing order and garment details below. Save at any point; this order stays a draft until you complete setup.</p>
-    </CardHeader><CardContent className="space-y-4">
-      {!view.current&&<p role="status">Shopify changed after the last saved setup. Review the latest items below before saving again.</p>}
-      <p role="status" className="font-medium">{pendingActions.length?`${pendingActions.length} choices needed`:"Ready to start production."}</p>
-      {pendingActions.length>0&&<ul className="grid gap-1 sm:grid-cols-2">{pendingActions.map((item,index)=><li key={index}>
-        <a className="inline-flex min-h-11 items-center rounded-md text-sm underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
-          href={`#${item.target}`} onClick={()=>document.getElementById(item.target)?.focus()}>{item.label}</a>
-      </li>)}</ul>}
-      {state.message&&<p role={state.status==="error"?"alert":"status"} className="rounded-md border p-3 text-sm">{state.message}</p>}
-      <div className="flex flex-wrap gap-3"><Button type="submit" name="action" value="save" variant="outline" className="min-h-11" disabled={disabled}>{pending?"Working…":"Save draft"}</Button>
-        <Button type="submit" name="action" value="complete" className="min-h-11" disabled={disabled||missing.length>0}>Start production</Button></div>
-    </CardContent></Card>
-    <Card><CardHeader><CardTitle>Order details</CardTitle></CardHeader><CardContent className="space-y-5">
-      {sourceCustomerName&&<div className="rounded-md border p-3 text-sm">
-        <p>Shopify buyer: <span className="font-medium">{sourceCustomerName}</span></p>
-        {differentName&&<p className="mt-2">The selected OS Plus customer has a different name: {customerName}. Shared phone numbers do not always mean the same person. Review the customer selection below; the imported order is kept and this form does not rename the customer.</p>}
-      </div>}
-      <fieldset disabled={disabled} className="grid min-w-0 gap-5 sm:grid-cols-2">
-        <legend className="sr-only">Customer and delivery</legend>
-        <div id={`${formId}-customer`} tabIndex={-1} className="scroll-mt-28 space-y-3">
-          <Choice searchOptions={searchOptions} label="Customer" kind="customers" orderId={view.orderId} value={choices.customerId} onChange={(customerId,name)=>{setChoices(c=>({...c,customerId}));setCustomerName(name);}} initial={view.customers} disabled={disabled} resolvedOption={resolvedCustomer}/>
-          {!choices.customerId&&<p className="text-sm text-muted-foreground">Search for the Shopify buyer in OS PLUS or add their profile below. You can still save this draft.</p>}
-          {disabled ? <Button type="button" variant="outline" disabled>Add customer</Button> :
-            <CreateCustomerDialog customers={[]} initialName={sourceCustomerName??""} trigger={<Button asChild variant="outline"><span>Add customer</span></Button>}
-              onCustomerResolved={customer=>{setResolvedCustomer(customer);setCustomerName(customer.name);setChoices(c=>({...c,customerId:customer.id}));}}/>}
-          <p className="text-xs text-muted-foreground">An existing profile with the same verified phone is reused. Review the selected customer before starting production.</p>
+
+  function rememberName(id: string | null, name?: string) {
+    if (id && name) setChoiceNames(previous => ({ ...previous, [id]: name }));
+  }
+
+  function lineChange(index: number, patch: Partial<ShopifyDraftSetup["lines"][number]>) {
+    setChoices(current => ({ ...current, lines: current.lines.map((line, position) => position === index ? { ...line, ...patch } : line) }));
+  }
+
+  function revealIssue(target: string) {
+    const details = document.getElementById(target);
+    if (details instanceof HTMLDetailsElement) {
+      details.open = true;
+      details.querySelector("summary")?.focus();
+      details.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  const deliveryName = { store_pickup: "Store pickup", self_delivery: "Self delivery", courier: "Courier" };
+
+  return (
+    <form action={action} onReset={event => event.preventDefault()} className="min-w-0 space-y-4" aria-busy={pending}
+      data-unsaved-guard="true" data-unsaved-ignore="true" data-preserve-dirty-on-submit="true"
+      data-unsaved-dirty={hasEdits && state.status !== "complete" ? "true" : undefined}>
+      <div className="space-y-2">
+        <h2 className="text-xl font-semibold tracking-tight">Review order</h2>
+        <p role="status" className="font-medium">
+          {state.status === "complete"
+            ? "Production started"
+            : productionHoldReason
+              ? "Production needs review"
+              : pendingActions.length > 0
+                ? pendingActions.length === 1 ? "1 section needs attention" : pendingActions.length + " sections need attention"
+                : "Ready to start production"}
+        </p>
+        {productionHoldReason && <p className="text-sm text-muted-foreground">{productionHoldReason}</p>}
+        {!view.current && <p role="status" className="text-sm text-muted-foreground">Shopify changed after the last saved setup. Review the latest items below before saving again.</p>}
+        {pendingActions.length > 0 && (
+          <ul className="space-y-1">
+            {pendingActions.map(item => (
+              <li key={item.target}>
+                <Button type="button" variant="link" className="h-auto min-h-11 max-w-full justify-start whitespace-normal px-0 text-left" onClick={() => revealIssue(item.target)}>
+                  {item.label}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="divide-y border-y">
+        <details id={formId + "-customer"} open={firstIssue === "customer"} className="group scroll-mt-24">
+          <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm [&::-webkit-details-marker]:hidden">
+            <span className="w-24 font-medium">Customer</span>
+            <span className="min-w-0 flex-1 break-words">{choices.customerId ? customerName ?? "Linked customer" : "Choose a customer"}</span>
+            <span aria-hidden="true" className="ml-auto font-medium underline underline-offset-4 group-open:hidden">Change</span>
+            <span aria-hidden="true" className="ml-auto hidden font-medium group-open:inline">Done</span>
+          </summary>
+          <fieldset disabled={disabled} className="max-w-xl min-w-0 space-y-3 pb-4">
+            {sourceCustomerName && <p className="text-sm">Shopify buyer: <span className="font-medium">{sourceCustomerName}</span></p>}
+            <Choice searchOptions={searchOptions} label="Customer" kind="customers" orderId={view.orderId} value={choices.customerId}
+              onChange={(customerId, name) => { setChoices(current => ({ ...current, customerId })); setCustomerName(name); }}
+              initial={view.customers} disabled={disabled} resolvedOption={resolvedCustomer} />
+            {!choices.customerId && <p className="text-sm text-muted-foreground">Search for the buyer or add their profile. You can still save this draft.</p>}
+            {disabled ? <Button type="button" variant="outline" disabled>Add customer</Button> :
+              <CreateCustomerDialog customers={[]} initialName={sourceCustomerName ?? ""} trigger={<Button asChild variant="outline"><span>Add customer</span></Button>}
+                onCustomerResolved={customer => { setResolvedCustomer(customer); setCustomerName(customer.name); setChoices(current => ({ ...current, customerId: customer.id })); }} />}
+          </fieldset>
+        </details>
+        {differentName && <p className="py-3 text-sm" role="status">The selected OS PLUS customer has a different name from the Shopify buyer ({sourceCustomerName}). Confirm the match before starting production.</p>}
+
+        <div className="space-y-2 py-4">
+          <h3 className="font-medium">Garments</h3>
+          {choices.lines.map((line, index) => {
+            const source = lines[index];
+            const typeName = line.itemTypeId && (choiceNames[line.itemTypeId] ?? view.itemTypes.find(option => option.id === line.itemTypeId)?.name);
+            const workflowName = line.workflowId && (choiceNames[line.workflowId] ?? view.workflows.find(option => option.id === line.workflowId)?.name);
+            const ready = Boolean(line.itemTypeId && line.workflowId);
+            return <div key={line.lineGid} className="border-b last:border-b-0">
+              <details id={formId + "-line-" + index} open={firstIssue === line.lineGid} className="group scroll-mt-24">
+                <summary className="flex min-h-12 cursor-pointer list-none items-start gap-3 py-3 text-sm [&::-webkit-details-marker]:hidden">
+                  <span className="min-w-0 flex-1 break-words">
+                    <span className="block font-medium">{line.productionName?.trim() || source.title} × {source.quantity}</span>
+                    {line.productionName?.trim() && line.productionName.trim() !== source.title && <span className="block text-muted-foreground">Shopify title: {source.title}</span>}
+                    {source.variant && <span className="block text-muted-foreground">{source.variant}</span>}
+                    <span className="block text-muted-foreground">{ready ? [typeName, workflowName].filter(Boolean).join(" · ") || "Ready" : !line.itemTypeId ? "Choose garment type" : "Choose workflow"}</span>
+                  </span>
+                  <span aria-hidden="true" className="shrink-0 font-medium underline underline-offset-4 group-open:hidden">Edit</span>
+                  <span aria-hidden="true" className="hidden shrink-0 font-medium group-open:inline">Done</span>
+                </summary>
+                <fieldset aria-label={source.title + " × " + source.quantity} disabled={disabled} className="grid min-w-0 gap-4 pb-4 sm:grid-cols-2">
+                  <div className="flex min-w-0 gap-4 sm:col-span-2">
+                    <ShopifyImagePreview image={source.image} title={source.title} />
+                    <div className="min-w-0 space-y-1 break-words text-sm">
+                      <p className="font-medium">Shopify title: {source.title}</p>
+                      {source.sku && <p className="text-muted-foreground">SKU: {source.sku}</p>}
+                      {source.unitPrice !== undefined && <p>Unit price · {source.unitCurrency} {source.unitPrice}</p>}
+                      {source.currentLineSubtotal !== undefined && <p>Line subtotal · {source.unitCurrency} {source.currentLineSubtotal} <span className="text-muted-foreground">(after discounts, before tax)</span></p>}
+                      {source.currentQuantity !== undefined && source.currentQuantity !== source.quantity && <p>Current Shopify quantity · {source.currentQuantity}</p>}
+                    </div>
+                  </div>
+                  <Choice searchOptions={searchOptions} label="Garment type" kind="itemTypes" orderId={view.orderId} value={line.itemTypeId}
+                    onChange={(itemTypeId, name) => { rememberName(itemTypeId, name); lineChange(index, { itemTypeId, workflowId: shopifyDefaultWorkflow(itemTypeId, view), standardSizeId: null }); }}
+                    initial={view.itemTypes} disabled={disabled} />
+                  <Choice searchOptions={searchOptions} label="Workflow" kind="workflows" orderId={view.orderId} value={line.workflowId}
+                    onChange={(workflowId, name) => { rememberName(workflowId, name); lineChange(index, { workflowId }); }}
+                    initial={view.workflows} itemTypeId={line.itemTypeId} disabled={disabled || !line.itemTypeId} />
+                  <label className="space-y-2 text-sm font-medium sm:col-span-2">Production name (optional)
+                    <input className={field} maxLength={2000} value={line.productionName ?? ""} placeholder={source.title} onChange={event => lineChange(index, { productionName: event.target.value || null })} />
+                  </label>
+                  <Choice searchOptions={searchOptions} label="Standard size (optional)" kind="sizes" orderId={view.orderId} value={line.standardSizeId}
+                    onChange={standardSizeId => lineChange(index, { standardSizeId })} initial={view.sizes} itemTypeId={line.itemTypeId} disabled={disabled || !line.itemTypeId} />
+                  <label className="space-y-2 text-sm font-medium">Expected completion date (optional)
+                    <input type="date" className={field} value={line.expectedCompletionDate ?? ""} onChange={event => lineChange(index, { expectedCompletionDate: event.target.value || null })} />
+                  </label>
+                </fieldset>
+              </details>
+              {!!source.properties?.length && <dl className="space-y-1 pb-3 text-sm">
+                {source.properties.map((property, position) => (
+                  <div key={position} className="break-words"><dt className="inline font-medium">{property.name}: </dt><dd className="inline">{property.value}</dd></div>
+                ))}
+              </dl>}
+            </div>;
+          })}
         </div>
-        <div className="space-y-2 text-sm font-medium"><label htmlFor={deliveryId}>Delivery method</label><select id={deliveryId} className={`${field} ${!choices.deliveryType?"border-amber-500":""}`} aria-describedby={!choices.deliveryType?`${deliveryId}-hint`:undefined} value={choices.deliveryType??""} onChange={e=>setChoices(c=>({...c,deliveryType:e.target.value as ShopifyDraftSetup["deliveryType"]||null}))}>
-          <option value="">Not assigned</option><option value="store_pickup">Store pickup</option><option value="self_delivery">Self delivery</option><option value="courier">Courier</option></select>
-          {!choices.deliveryType&&<p id={`${deliveryId}-hint`} className="font-normal text-amber-800 dark:text-amber-300">You can assign delivery after production starts.</p>}
+
+        <details className="group">
+          <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center gap-3 py-2 text-sm [&::-webkit-details-marker]:hidden">
+            <span className="w-24 font-medium">Delivery</span>
+            <span className={choices.deliveryType ? "" : "rounded-md bg-amber-100 px-2 py-1 font-medium text-amber-950 dark:bg-amber-950 dark:text-amber-200"}>{choices.deliveryType ? deliveryName[choices.deliveryType] : "Not assigned"}</span>
+            {choices.promisedDeliveryDate && <span className="text-muted-foreground">{choices.promisedDeliveryDate}</span>}
+            <span aria-hidden="true" className="ml-auto font-medium underline underline-offset-4 group-open:hidden">Edit</span>
+            <span aria-hidden="true" className="ml-auto hidden font-medium group-open:inline">Done</span>
+            {!choices.deliveryType && <span className="basis-full text-muted-foreground">Delivery can be assigned after production starts.</span>}
+          </summary>
+          <fieldset disabled={disabled} className="grid max-w-2xl min-w-0 gap-4 pb-4 sm:grid-cols-2">
+            <div className="space-y-2 text-sm font-medium">
+              <label htmlFor={deliveryId}>Delivery method</label>
+              <select id={deliveryId} className={field + (!choices.deliveryType ? " border-amber-500" : "")}
+                value={choices.deliveryType ?? ""} onChange={event => setChoices(current => ({ ...current, deliveryType: event.target.value as ShopifyDraftSetup["deliveryType"] || null }))}>
+                <option value="">Not assigned</option>
+                {Object.entries(deliveryName).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              </select>
+            </div>
+            <label className="space-y-2 text-sm font-medium">Promised delivery date (optional)
+              <input className={field} type="date" value={choices.promisedDeliveryDate ?? ""} onChange={event => setChoices(current => ({ ...current, promisedDeliveryDate: event.target.value || null }))} />
+            </label>
+          </fieldset>
+        </details>
+
+        <details>
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{choices.note.trim() ? "Team setup note" : "Add team setup note"}</summary>
+          <label className="block space-y-2 pb-4 text-sm font-medium">Team setup note (optional)
+            <textarea className={field} maxLength={1000} disabled={disabled} value={choices.note} onChange={event => setChoices(current => ({ ...current, note: event.target.value }))} />
+          </label>
+        </details>
+      </div>
+
+      <div className="sticky bottom-0 z-10 space-y-3 border-t bg-background py-3">
+        {state.message && <p role={state.status === "error" ? "alert" : "status"} className="break-words rounded-md border p-3 text-sm">{state.message}</p>}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {hasEdits && !disabled && <span className="mr-auto text-sm text-muted-foreground">Unsaved changes</span>}
+          <Button type="submit" name="action" value="save" variant="outline" className="min-h-11" disabled={disabled}>Save draft</Button>
+          <Button type="submit" name="action" value="complete" className="min-h-11" disabled={disabled || missing.length > 0 || Boolean(productionHoldReason)}>
+            {pending ? "Working…" : "Start production"}
+          </Button>
         </div>
-        <label className="space-y-2 text-sm font-medium">Promised delivery date (optional)<input className={field} type="date" value={choices.promisedDeliveryDate??""} onChange={e=>setChoices(c=>({...c,promisedDeliveryDate:e.target.value||null}))}/></label>
-      </fieldset>
-      <label className="block space-y-2 text-sm font-medium">Team setup note (optional)<textarea className={field} maxLength={1000} disabled={disabled} value={choices.note} onChange={e=>setChoices(c=>({...c,note:e.target.value}))}/></label>
-    </CardContent></Card>
-    <Card><CardHeader><CardTitle>Garments</CardTitle>
-      <p className="text-sm text-muted-foreground">Edit the production name and setup for your team. The original Shopify title, quantities and prices are retained.</p>
-    </CardHeader><CardContent className="space-y-5">
-      {choices.lines.map((line,index)=><fieldset key={line.lineGid} id={`${formId}-line-${index}`} tabIndex={-1} disabled={disabled} className="grid min-w-0 scroll-mt-28 gap-4 rounded-lg border p-4 sm:grid-cols-2">
-        <legend className="max-w-full break-words px-2 font-medium">{lines[index].title} × {lines[index].quantity}</legend>
-        <label className="space-y-2 text-sm font-medium sm:col-span-2">Production name (optional)
-          <input className={field} maxLength={2000} value={line.productionName??""} placeholder={lines[index].title}
-            onChange={e=>lineChange(index,{productionName:e.target.value||null})}/>
-          <span className="block text-xs font-normal text-muted-foreground">Shopify title: {lines[index].title}. Leave blank to use this title.</span>
-        </label>
-        <div className="flex min-w-0 gap-4 sm:col-span-2">
-          <ShopifyImagePreview image={lines[index].image} title={lines[index].title}/>
-          <div className="min-w-0 space-y-2 break-words text-sm">
-            <p className="text-muted-foreground">{[lines[index].variant,lines[index].sku].filter(Boolean).join(" · ")}</p>
-            <p className="font-medium">{line.itemTypeId&&line.workflowId?"Required choices entered":"Needs garment setup"}</p>
-            {lines[index].unitPrice!==undefined&&<p>Unit price · {lines[index].unitCurrency} {lines[index].unitPrice}</p>}
-            {lines[index].currentLineSubtotal!==undefined&&<p>Line subtotal · {lines[index].unitCurrency} {lines[index].currentLineSubtotal} <span className="text-muted-foreground">(after discounts, before tax)</span></p>}
-            {lines[index].currentQuantity!==undefined&&lines[index].currentQuantity!==lines[index].quantity&&<p>Current Shopify quantity · {lines[index].currentQuantity}</p>}
-          </div>
-        </div>
-        {!!lines[index].properties?.length&&<dl className="grid gap-3 rounded-md bg-muted/40 p-3 text-sm sm:col-span-2 sm:grid-cols-2">
-          {lines[index].properties?.map((property,i)=><div key={i} className="min-w-0 break-words"><dt className="font-medium">{property.name}</dt><dd>{property.value}</dd></div>)}</dl>}
-        <Choice searchOptions={searchOptions} label="Garment type" kind="itemTypes" orderId={view.orderId} value={line.itemTypeId} onChange={itemTypeId=>lineChange(index,{itemTypeId,workflowId:shopifyDefaultWorkflow(itemTypeId,view),standardSizeId:null})} initial={view.itemTypes} disabled={disabled}/>
-        <Choice searchOptions={searchOptions} label="Workflow" kind="workflows" orderId={view.orderId} value={line.workflowId} onChange={workflowId=>lineChange(index,{workflowId})} initial={view.workflows} itemTypeId={line.itemTypeId} disabled={disabled||!line.itemTypeId}/>
-        <Choice searchOptions={searchOptions} label="Standard size (optional)" kind="sizes" orderId={view.orderId} value={line.standardSizeId} onChange={standardSizeId=>lineChange(index,{standardSizeId})} initial={view.sizes} itemTypeId={line.itemTypeId} disabled={disabled||!line.itemTypeId}/>
-        <label className="space-y-2 text-sm font-medium">Expected completion date (optional)<input type="date" className={field} value={line.expectedCompletionDate??""} onChange={e=>lineChange(index,{expectedCompletionDate:e.target.value||null})}/></label>
-      </fieldset>)}
-      <a href={`#${formId}-pending`} className="inline-flex min-h-11 items-center text-sm font-medium underline underline-offset-4">Back to order actions</a>
-    </CardContent></Card>
-  </form>;
+      </div>
+    </form>
+  );
 }

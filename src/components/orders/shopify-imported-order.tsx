@@ -5,29 +5,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import type { ReactNode } from "react";
 import { PageHeader } from "@/components/layout/page-header";
-import { CommandBar } from "@/components/layout/command-bar";
-import { MetricCard } from "@/components/dashboard/metric-card";
 import { ShopifyImagePreview } from "@/components/orders/shopify-image-preview";
 
 const unavailable = { expired: "Test source retention has expired.", partial: "Order details are still being fetched from Shopify.",
   unavailable: "Source details are unavailable. Ask an administrator to check the connection." };
 
 export function ShopifyImportedOrder({ order, embedded=false, setup }: { order: ImportedShopifyOrder;embedded?:boolean;setup?:ReactNode }) {
-  return <div className="min-w-0 space-y-5">
-    {!embedded&&<PageHeader title={order.number} description="Imported from Shopify · Draft — needs setup"
-      actions={<Button asChild variant="outline"><Link href="/orders">Back to orders</Link></Button>}/>}
-    {order.availability !== "available" ? <p role="status">{unavailable[order.availability]}</p> : <>
-      {!embedded&&<CommandBar><span className="px-2 text-sm">Shopify customer · {order.customer.name}</span>
-        <span className="rounded-md bg-muted px-2 py-1 text-sm font-medium">Draft — needs setup</span>
-        <span className="px-2 text-sm">Payment · {order.payment.statusLabel}</span>
-        <span className="px-2 text-sm">Reference order ID · {order.sourceNumber}</span></CommandBar>}
-      {!embedded&&setup}
-      {!embedded&&<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <MetricCard className="min-w-0 break-words" label="Order total" value={`${order.currency} ${order.payment.amounts?.total ?? "—"}`} hint="Shopify-reported"/>
-        <MetricCard className="min-w-0 break-words" label="Amount paid" value={`${order.currency} ${order.payment.amounts?.net ?? "—"}`} hint="Shopify net payment · not a local receipt"/>
-        <MetricCard label="Production" value="Not started" hint="Complete the pending actions to begin"/>
-        <MetricCard label="Garments" value={order.lines.length} hint="Imported line items"/>
-      </div>}
+  const sourceDetails = order.availability === "available" ? <>
       <div className={!embedded?"grid gap-5 xl:grid-cols-2":""}>
       <Card><CardHeader><CardTitle>Commercial summary</CardTitle></CardHeader><CardContent className="grid gap-5 sm:grid-cols-2">
         <div><h2 className="font-medium">Reference order ID</h2><p>{order.sourceNumber}</p></div>
@@ -53,9 +37,25 @@ export function ShopifyImportedOrder({ order, embedded=false, setup }: { order: 
           {line.currentQuantity !== line.quantity && <p className="text-sm">Current quantity: {line.currentQuantity}</p>}
           {line.properties.length > 0 && <dl className="space-y-2">{line.properties.map((property, index) => <div key={index} className="break-words text-sm"><dt className="font-medium">{property.name}</dt><dd>{property.value}</dd></div>)}</dl>}
         </div>)}
-        {!embedded&&<p className="text-sm text-muted-foreground">No workflow or worker has been assigned by this import. Production setup is a separate team action.</p>}
       </CardContent></Card>}
       <p className="text-sm text-muted-foreground">Shopify source amounts: subtotal {order.currency} {order.subtotal} · discount {order.discount} · shipping {order.shipping} · tax {order.tax}. No local receipt, GST posting or customer message was created.</p>
+  </> : null;
+
+  return <div className="min-w-0 space-y-5">
+    {!embedded&&<PageHeader title={order.availability === "available" ? `Shopify order ${order.sourceNumber}` : order.number} description={order.availability === "available" ? `${order.number} · Imported from Shopify` : "Imported from Shopify"}
+      actions={<Button asChild variant="outline"><Link href="/orders">Back to orders</Link></Button>}/>}
+    {order.availability !== "available" ? <p role="status">{unavailable[order.availability]}</p> : <>
+      {!embedded && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-4 text-sm">
+        <span className="rounded-md bg-muted px-2 py-1 font-medium">Shopify payment · {order.payment.statusLabel}</span>
+        {order.payment.availability === "available" && <span>Order total · {order.payment.currency} {order.payment.amounts.total}</span>}
+        {!setup && <span className="text-muted-foreground">Draft — needs setup</span>}
+      </div>}
+      {!embedded&&setup}
+      {!embedded && !setup && <p role="status" className="text-sm text-muted-foreground">Production setup is unavailable for this draft. Check that Shopify has finished syncing the order.</p>}
+      {!embedded && setup ? <details className="border-t">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Shopify source details</summary>
+        <div className="space-y-4 pt-2">{sourceDetails}</div>
+      </details> : <div className="space-y-4">{sourceDetails}</div>}
     </>}
   </div>;
 }

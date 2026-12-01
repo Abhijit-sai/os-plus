@@ -34,9 +34,10 @@ export function CustomerPicker({
   const [query, setQuery] = useState(initialCustomer ? `${initialCustomer.name}${initialCustomer.phone ? ` · ${initialCustomer.phone}` : ""}` : "");
   const [isOpen, setIsOpen] = useState(false);
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerOption | null>(initialCustomer);
-  const blurTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const trimmedQuery = normalize(query);
+  const phoneQuery = /^[\d+().\s-]+$/.test(query.trim());
   const filteredCustomers = useMemo(() => {
     if (!trimmedQuery) {
       return customerOptions.slice(0, 8);
@@ -68,43 +69,29 @@ export function CustomerPicker({
     notifyCustomerSelection(selectedCustomer?.id ?? null);
   }, [onCustomerChange, selectedCustomer]);
 
-  useEffect(() => {
-    const input = inputRef.current;
-    const form = input?.form;
-
-    if (!input || !form) {
-      return;
-    }
-
-    const customerInput = input;
-
-    function handleSubmit(event: SubmitEvent) {
-      if (!selectedCustomer) {
-        event.preventDefault();
-        customerInput.setCustomValidity("Select a customer from the matching results before creating the order.");
-        customerInput.reportValidity();
-        setIsOpen(true);
-      }
-    }
-
-    form.addEventListener("submit", handleSubmit);
-
-    return () => {
-      form.removeEventListener("submit", handleSubmit);
-    };
-  }, [selectedCustomer]);
-
   return (
-    <div className="relative grid gap-2">
+    <div
+      className="grid gap-2"
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setIsOpen(false);
+      }}
+    >
       <Label htmlFor="customerSearch">Customer</Label>
       <input type="hidden" name="customerId" value={selectedCustomer?.id ?? ""} />
+      <div className="relative">
       <Input
         id="customerSearch"
         ref={inputRef}
         value={query}
-        onFocus={() => setIsOpen(true)}
-        onBlur={() => {
-          blurTimeoutRef.current = setTimeout(() => setIsOpen(false), 120);
+        onFocus={() => setIsOpen(!selectedCustomer)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" && isOpen) {
+            event.preventDefault();
+            resultsRef.current?.querySelector("button")?.focus();
+          } else if (event.key === "Escape" && isOpen) {
+            event.preventDefault();
+            setIsOpen(false);
+          }
         }}
         onChange={(event) => {
           event.currentTarget.setCustomValidity("");
@@ -117,19 +104,17 @@ export function CustomerPicker({
         autoComplete="off"
       />
       {isOpen ? (
-        <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-auto rounded-md border bg-background shadow-md">
+        <div ref={resultsRef} role="group" aria-label="Matching customers" className="absolute left-0 right-0 top-full z-20 mt-1 max-h-56 overflow-auto rounded-md border bg-background shadow-md">
           {filteredCustomers.map((customer) => (
             <button
               key={customer.id}
               type="button"
-              onMouseDown={(event) => {
-                event.preventDefault();
-                if (blurTimeoutRef.current) {
-                  clearTimeout(blurTimeoutRef.current);
-                }
+              onPointerDown={(event) => event.preventDefault()}
+              onClick={() => {
+                inputRef.current?.focus();
                 selectCustomer(customer);
               }}
-              className="flex w-full flex-col px-3 py-2 text-left text-sm hover:bg-accent hover:text-accent-foreground"
+              className="flex min-h-11 w-full flex-col px-3 py-2 text-left text-sm hover:bg-accent focus-visible:bg-accent"
             >
               <span className="font-medium">{customer.name}</span>
               <span className="text-xs text-muted-foreground">{customer.phone ?? "No phone"}</span>
@@ -142,13 +127,12 @@ export function CustomerPicker({
           ) : null}
         </div>
       ) : null}
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-muted-foreground">
-          Select an existing customer or create one here.
-        </p>
+      </div>
+      <div className="flex items-center gap-3">
         <CreateCustomerDialog
           customers={customerOptions}
-          initialPhone={query}
+          initialPhone={!selectedCustomer && phoneQuery ? query : ""}
+          initialName={!selectedCustomer && !phoneQuery ? query.trim() : ""}
           onCustomerResolved={selectCustomer}
           trigger={
             <span className={buttonVariants({ variant: "outline", size: "sm" })}>

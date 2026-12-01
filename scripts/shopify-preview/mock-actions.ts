@@ -4,6 +4,7 @@ export const fictionalId=(n:number)=>`10000000-0000-4000-8000-${String(n).padSta
 let workspace:UnifiedWorkspace={workerConfigured:false,connection:{id:fictionalId(1),shopGid:'gid://shopify/Shop/1',status:'verified',revision:1,
   ready:true,unified:false,automatic:false,pilotOrderGid:null,pending:0,needsAttention:0}};
 let imported=false,version=0,lostImportKey:string|undefined;
+let productionReceipt: { key: string; completionKey?: string; orderId: string } | undefined;
 export function initialWorkspace(){return structuredClone(workspace);}
 export async function shopifyUnifiedAction(_state:UnifiedActionState,form:FormData):Promise<UnifiedActionState>{
   await new Promise(resolve=>setTimeout(resolve,100));
@@ -38,7 +39,23 @@ export async function shopifyDraftSetupAction(_state:ShopifyDraftActionState,for
   await new Promise(resolve=>setTimeout(resolve,100));
   const c=JSON.parse(String(form.get('command')));
   if(c.choices?.note==='simulate network error')throw new Error('Fictional interrupted connection');
-  if(form.get('action')==='complete')return {status:'complete',message:'Setup complete. Fictional Pant workflow started.',orderId:c.orderId};
+  const operation = form.get('action');
+  if (operation === 'start' || operation === 'complete') {
+    const scenario = new URLSearchParams(window.location.search).get('scenario');
+    if (scenario === 'stale') return {status:'error',message:'Shopify changed since this draft was imported. Sync the latest order before completing setup.'};
+    if (scenario === 'lost-start') {
+      if (!productionReceipt) {
+        productionReceipt = { key: c.requestKey, completionKey: c.completionRequestKey, orderId: c.orderId };
+        throw new Error('Fictional response lost after production was started');
+      }
+      if (productionReceipt.key !== c.requestKey || productionReceipt.completionKey !== c.completionRequestKey) {
+        return {status:'error',message:'Retry generated a new request key.'};
+      }
+      return {status:'complete',message:'Recovered the original fictional production result.',orderId:productionReceipt.orderId};
+    }
+    const delivery = c.choices?.deliveryType == null ? 'Delivery not assigned.' : 'Delivery assigned.';
+    return {status:'complete',message:'Production started. ' + delivery,orderId:c.orderId};
+  }
   return {status:'saved',message:'Draft saved. No workflow has started.',version:++version,setupId:fictionalId(9)};
 }
 export async function searchShopifySetupOptions(input:{kind:string;search:string;offset:number}){

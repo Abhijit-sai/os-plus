@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Info, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -18,6 +18,7 @@ type Option = {
   icon_color?: string | null;
   description?: string | null;
   item_type_id?: string | null;
+  default_workflow_id?: string | null;
 };
 
 type MeasurementOption = Pick<
@@ -330,7 +331,8 @@ export function OrderItemBuilder({
   measurements,
   measurementFields,
   standardSizes,
-  selectedCustomerId
+  selectedCustomerId,
+  guided = false,
 }: {
   itemTypes: Option[];
   workflows: Option[];
@@ -338,17 +340,22 @@ export function OrderItemBuilder({
   measurementFields: MeasurementFieldStandard[];
   standardSizes: StandardSizeOption[];
   selectedCustomerId?: string;
+  guided?: boolean;
 }) {
   const [rowIds, setRowIds] = React.useState(["row_1"]);
   const [availableMeasurementRecords, setAvailableMeasurementRecords] = React.useState(measurements);
   const [activeCustomerId, setActiveCustomerId] = React.useState(selectedCustomerId ?? "");
   const [itemTypeByRowId, setItemTypeByRowId] = React.useState<Record<string, string>>({});
+  const [workflowByRowId, setWorkflowByRowId] = React.useState<Record<string, string>>({});
   const [fitReferenceByRowId, setFitReferenceByRowId] = React.useState<Record<string, string>>({});
   const itemTypeById = React.useMemo(() => new Map(itemTypes.map((itemType) => [itemType.id, itemType])), [itemTypes]);
+  const customerIdRef = React.useRef(selectedCustomerId ?? "");
 
   React.useEffect(() => {
     function handleCustomerSelection(event: Event) {
       const customerId = (event as CustomEvent<{ customerId: string | null }>).detail?.customerId ?? "";
+      if (customerIdRef.current === customerId) return;
+      customerIdRef.current = customerId;
       setActiveCustomerId(customerId);
       setFitReferenceByRowId((current) =>
         Object.fromEntries(Object.entries(current).filter(([, value]) => !value.startsWith("customer:")))
@@ -360,7 +367,9 @@ export function OrderItemBuilder({
   }, []);
 
   function addRow() {
-    setRowIds((current) => [...current, createRowId()]);
+    const rowId = createRowId();
+    setRowIds((current) => [...current, rowId]);
+    if (guided) requestAnimationFrame(() => document.getElementById(`itemName_${rowId}`)?.focus());
   }
 
   function removeRow(rowId: string) {
@@ -375,44 +384,16 @@ export function OrderItemBuilder({
       delete next[rowId];
       return next;
     });
+    setWorkflowByRowId((current) => {
+      const next = { ...current };
+      delete next[rowId];
+      return next;
+    });
   }
 
   return (
     <div className="space-y-4">
-      <div className="rounded-md border">
-        <div className="hidden grid-cols-[1.1fr_1fr_1fr_80px_110px_110px_150px_150px_120px_44px] gap-2 border-b bg-muted/50 px-3 py-2 text-xs font-medium uppercase text-muted-foreground lg:grid">
-          <span>Item</span>
-          <span>Type</span>
-          <span className="flex items-center gap-1">
-            Workflow
-            <Dialog
-              title="Choosing a workflow"
-              description="Pick the production path that should be created for this item. You can change or correct workflow details later."
-              trigger={
-                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-muted">
-                  <Info className="h-3.5 w-3.5" />
-                </span>
-              }
-            >
-              <div className="space-y-3">
-                {workflows.map((workflow) => (
-                  <div key={workflow.id} className="rounded-md border p-3">
-                    <p className="text-sm font-medium">{workflow.name}</p>
-                    <p className="mt-1 text-sm text-muted-foreground">{workflow.description || "No summary added yet."}</p>
-                  </div>
-                ))}
-              </div>
-            </Dialog>
-          </span>
-          <span>Qty</span>
-          <span>Unit price</span>
-          <span>Discount</span>
-          <span>Expected</span>
-          <span>Delivery</span>
-          <span>Color</span>
-          <span className="sr-only">Delete</span>
-        </div>
-        <div className="divide-y">
+        <div className="divide-y border-y">
           {rowIds.map((rowId, index) => {
             const selectedItemTypeId = itemTypeByRowId[rowId] ?? "";
             const availableWorkflows = workflows.filter(
@@ -421,6 +402,7 @@ export function OrderItemBuilder({
                 !selectedItemTypeId ||
                 workflow.item_type_id === selectedItemTypeId,
             );
+            const workflowDescription = availableWorkflows.find((workflow) => workflow.id === workflowByRowId[rowId])?.description;
             const availableStandardSizes = selectedItemTypeId
               ? standardSizes.filter((size) => size.item_type_id === selectedItemTypeId)
               : [];
@@ -454,113 +436,105 @@ export function OrderItemBuilder({
             });
 
             return (
-              <div key={rowId} className="space-y-3 p-3">
+              <div key={rowId} className="min-w-0 space-y-4 py-4">
                 <input type="hidden" name="itemRowId" value={rowId} />
-                <div className="flex items-center justify-between gap-3 lg:hidden">
-                  <p className="text-sm font-medium">Item {index + 1}</p>
-                  <Button type="button" variant="ghost" size="icon" onClick={() => removeRow(rowId)} disabled={rowIds.length === 1} aria-label="Delete item row">
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
+                <div className="flex items-end gap-3">
+                  <div className="grid min-w-0 flex-1 gap-2">
+                    <Label htmlFor={`itemName_${rowId}`}>{guided ? "Garment name" : "Item name"}{rowIds.length > 1 ? ` ${index + 1}` : ""}</Label>
+                    <Input id={`itemName_${rowId}`} name={`itemName_${rowId}`} className="min-h-11" required={index === 0} />
+                  </div>
+                  {rowIds.length > 1 && <Button type="button" variant="ghost" size="icon" className="size-11" onClick={() => removeRow(rowId)} aria-label={`Remove item ${index + 1}`}>
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </Button>}
                 </div>
-                <div className="grid gap-3 lg:grid-cols-[1.1fr_1fr_1fr_80px_110px_110px_150px_150px_120px_44px] lg:gap-2">
-                <div className="grid gap-1">
-                  <Label htmlFor={`itemName_${rowId}`} className="text-xs text-muted-foreground lg:sr-only">
-                    Item
-                  </Label>
-                  <Input id={`itemName_${rowId}`} name={`itemName_${rowId}`} placeholder="Enter item description" required={index === 0} />
-                </div>
-                <div className="grid gap-1">
-                  <Label htmlFor={`itemTypeId_${rowId}`} className="text-xs text-muted-foreground lg:sr-only">
-                    Type
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)]">
+                <div className="col-span-2 grid min-w-0 gap-2 sm:col-span-1">
+                  <Label htmlFor={`itemTypeId_${rowId}`}>
+                    {guided ? "Garment type" : "Item type"}
                   </Label>
                   <select
                     id={`itemTypeId_${rowId}`}
                     name={`itemTypeId_${rowId}`}
-                    className="h-10 w-full rounded-md border bg-background px-3 text-sm"
+                    className="min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
                     required={index === 0}
                     onChange={(event) => {
-                      setItemTypeByRowId((current) => ({ ...current, [rowId]: event.target.value }));
+                      const typeId = event.target.value;
+                      const defaultWorkflowId = guided ? itemTypeById.get(typeId)?.default_workflow_id : undefined;
+                      const compatible = (option: Option) => !option.item_type_id || !typeId || option.item_type_id === typeId;
+                      setItemTypeByRowId((current) => ({ ...current, [rowId]: typeId }));
+                      setWorkflowByRowId((current) => ({
+                        ...current,
+                        [rowId]: workflows.find((workflow) => workflow.id === defaultWorkflowId && compatible(workflow))?.id
+                          ?? workflows.find((workflow) => workflow.id === current[rowId] && compatible(workflow))?.id
+                          ?? "",
+                      }));
                       setFitReferenceByRowId((current) => ({ ...current, [rowId]: "" }));
                     }}
                   >
                     <option value="">Select type</option>
                     {itemTypes.map((itemType) => (
                       <option key={itemType.id} value={itemType.id}>
-                        {itemType.icon_kind === "emoji" && itemType.icon_emoji ? itemType.icon_emoji : "👕"} {itemType.name}
+                        {itemType.name}
                       </option>
                     ))}
                   </select>
                 </div>
-                <div className="grid gap-1">
-                  <Label htmlFor={`workflowId_${rowId}`} className="flex items-center gap-1 text-xs text-muted-foreground lg:sr-only">
-                    Workflow
-                    <Dialog
-                      title="Choosing a workflow"
-                      description="Pick the production path that should be created for this item. You can change or correct workflow details later."
-                      trigger={
-                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-muted">
-                          <Info className="h-3.5 w-3.5" />
-                        </span>
-                      }
-                    >
-                      <div className="space-y-3">
-                        {availableWorkflows.map((workflow) => (
-                          <div key={workflow.id} className="rounded-md border p-3">
-                            <p className="text-sm font-medium">{workflow.name}</p>
-                            <p className="mt-1 text-sm text-muted-foreground">{workflow.description || "No summary added yet."}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </Dialog>
-                  </Label>
-                  <select id={`workflowId_${rowId}`} name={`workflowId_${rowId}`} className="h-10 w-full rounded-md border bg-background px-3 text-sm" required={index === 0}>
+                  <div className="grid min-w-0 gap-2">
+                    <Label htmlFor={`itemQuantity_${rowId}`}>Quantity</Label>
+                    <Input id={`itemQuantity_${rowId}`} name={`itemQuantity_${rowId}`} className="min-h-11" type="number" min="1" defaultValue="1" />
+                  </div>
+                  <div className="grid min-w-0 gap-2">
+                    <Label htmlFor={`itemUnitPrice_${rowId}`}>Unit price</Label>
+                    <Input id={`itemUnitPrice_${rowId}`} name={`itemUnitPrice_${rowId}`} className="min-h-11" type="number" min="0" step="0.01" defaultValue="0" />
+                  </div>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor={`workflowId_${rowId}`}>Workflow</Label>
+                  <select
+                    id={`workflowId_${rowId}`}
+                    name={`workflowId_${rowId}`}
+                    className="min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
+                    value={workflowByRowId[rowId] ?? ""}
+                    onChange={(event) => setWorkflowByRowId((current) => ({ ...current, [rowId]: event.target.value }))}
+                    required={index === 0}
+                  >
                     <option value="">Select workflow</option>
-                    {availableWorkflows.map((workflow) => (
-                      <option key={workflow.id} value={workflow.id}>
-                        {workflow.name}
-                      </option>
-                    ))}
+                    {availableWorkflows.map((workflow) => <option key={workflow.id} value={workflow.id}>{workflow.name}</option>)}
                   </select>
+                  {workflowDescription && <p className="text-sm text-muted-foreground">{workflowDescription}</p>}
                 </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground lg:sr-only">Qty</Label>
-                  <Input name={`itemQuantity_${rowId}`} type="number" min="1" defaultValue="1" aria-label="Quantity" />
-                </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground lg:sr-only">Unit price</Label>
-                  <Input name={`itemUnitPrice_${rowId}`} type="number" min="0" step="0.01" defaultValue="0" aria-label="Unit price" />
-                </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground lg:sr-only">Discount</Label>
-                  <Input name={`itemDiscountAmount_${rowId}`} type="number" min="0" step="0.01" defaultValue="0" aria-label="Discount" />
-                </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground lg:sr-only">Expected</Label>
-                  <Input name={`expectedCompletionDate_${rowId}`} type="date" aria-label="Expected completion" />
-                </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground lg:sr-only">Delivery</Label>
-                  <select name={`deliveryTypeOverride_${rowId}`} className="h-10 rounded-md border bg-background px-3 text-sm" aria-label="Delivery override">
-                    <option value="">Use order delivery</option>
-                    {deliveryOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="grid gap-1">
-                  <Label className="text-xs text-muted-foreground lg:sr-only">Color</Label>
-                  <Input name={`itemColor_${rowId}`} placeholder="Optional" aria-label="Color" />
-                </div>
-                <Button type="button" variant="ghost" size="icon" onClick={() => removeRow(rowId)} disabled={rowIds.length === 1} aria-label="Delete item row" className="hidden lg:inline-flex">
-                  <Trash2 className="h-4 w-4" />
-                </Button>
-              </div>
-              <div className="grid gap-2 md:grid-cols-2">
-                <Input name={`itemDescription_${rowId}`} placeholder="Description or styling details" />
-                <Input name={`itemNotes_${rowId}`} placeholder="Internal item notes" />
-              </div>
+                <details open={guided ? undefined : true}>
+                  {guided && <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Fit, customization and item details</summary>}
+                  <div className="space-y-4">
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <div className="grid gap-2">
+                        <Label htmlFor={`itemDescription_${rowId}`}>Customization</Label>
+                        <Input id={`itemDescription_${rowId}`} name={`itemDescription_${rowId}`} />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor={`itemNotes_${rowId}`}>Internal item notes</Label>
+                        <Input id={`itemNotes_${rowId}`} name={`itemNotes_${rowId}`} />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor={`itemDiscountAmount_${rowId}`}>Discount</Label>
+                        <Input id={`itemDiscountAmount_${rowId}`} name={`itemDiscountAmount_${rowId}`} type="number" min="0" step="0.01" defaultValue="0" />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor={`itemColor_${rowId}`}>Color</Label>
+                        <Input id={`itemColor_${rowId}`} name={`itemColor_${rowId}`} />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor={`expectedCompletionDate_${rowId}`}>Expected completion</Label>
+                        <Input id={`expectedCompletionDate_${rowId}`} name={`expectedCompletionDate_${rowId}`} type="date" />
+                      </div>
+                      <div className="grid gap-2">
+                        <Label htmlFor={`deliveryTypeOverride_${rowId}`}>Delivery override</Label>
+                        <select id={`deliveryTypeOverride_${rowId}`} name={`deliveryTypeOverride_${rowId}`} className="min-h-10 rounded-md border bg-background px-3 text-sm">
+                          <option value="">Use order delivery</option>
+                          {deliveryOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                        </select>
+                      </div>
+                    </div>
               <div className="rounded-md border bg-muted/20 p-3">
                 <div className="grid gap-3 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] md:items-start">
                   <div>
@@ -686,15 +660,16 @@ export function OrderItemBuilder({
                   </div>
                 </div>
               </div>
+                  </div>
+                </details>
             </div>
             );
           })}
         </div>
-      </div>
 
       <Button type="button" variant="outline" onClick={addRow} className="gap-2">
         <Plus className="h-4 w-4" />
-        Add item
+        {guided ? "Add another garment" : "Add item"}
       </Button>
     </div>
   );

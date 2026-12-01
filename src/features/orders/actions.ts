@@ -9,6 +9,7 @@ import { assertPermission } from "@/lib/permissions/roles";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/server";
 import { requireTenantContext } from "@/lib/tenant/context";
 import { createWorkflowInstanceForOrderItem } from "@/features/production/instances";
+import { calculateOrderTotals } from "@/features/orders/totals";
 import type { DeliveryType, GstTreatment, Json, OrderSource, PaymentStatus } from "@/types/database";
 
 export type FormActionState = {
@@ -259,49 +260,6 @@ function getPaymentStatus(totalAmount: number, amountPaid: number): PaymentStatu
   return "partially_paid";
 }
 
-function roundMoney(value: number) {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
-}
-
-function calculateOrderGst({
-  baseAmount,
-  gstRate,
-  gstTreatment
-}: {
-  baseAmount: number;
-  gstRate: number;
-  gstTreatment: GstTreatment;
-}) {
-  if (baseAmount <= 0 || gstRate <= 0 || !["taxable_exclusive", "taxable_inclusive"].includes(gstTreatment)) {
-    return {
-      gstAmount: 0,
-      taxableAmount: 0,
-      totalAmount: roundMoney(baseAmount)
-    };
-  }
-
-  if (gstTreatment === "taxable_exclusive") {
-    const taxableAmount = roundMoney(baseAmount);
-    const gstAmount = roundMoney((taxableAmount * gstRate) / 100);
-
-    return {
-      gstAmount,
-      taxableAmount,
-      totalAmount: roundMoney(taxableAmount + gstAmount)
-    };
-  }
-
-  const totalAmount = roundMoney(baseAmount);
-  const taxableAmount = roundMoney(totalAmount / (1 + gstRate / 100));
-  const gstAmount = roundMoney(totalAmount - taxableAmount);
-
-  return {
-    gstAmount,
-    taxableAmount,
-    totalAmount
-  };
-}
-
 async function revalidateOrderSurfaces(orderId: string, trackingToken?: string | null) {
   revalidatePath("/orders");
   revalidatePath("/production");
@@ -478,15 +436,12 @@ export async function createOrderAction(formData: FormData) {
     }
   }
 
-  const subtotal = roundMoney(parsed.items.reduce((sum, item) => sum + item.quantity * item.unitPrice, 0));
-  const discountAmount = roundMoney(parsed.items.reduce((sum, item) => sum + item.discountAmount, 0));
-  const baseAmount = Math.max(subtotal - discountAmount, 0);
-  const { gstAmount, taxableAmount, totalAmount } = calculateOrderGst({
-    baseAmount,
+  const { subtotal, discountAmount, gstAmount, taxableAmount, totalAmount, amountPaid } = calculateOrderTotals({
+    items: parsed.items,
     gstRate: parsed.orderGstRate,
-    gstTreatment: parsed.orderGstTreatment as GstTreatment
+    gstTreatment: parsed.orderGstTreatment,
+    payment: parsed.initialPaymentAmount,
   });
-  const amountPaid = Math.min(parsed.initialPaymentAmount, totalAmount);
   const paymentStatus = getPaymentStatus(totalAmount, amountPaid);
 
   const { data: order, error: orderError } = await supabase

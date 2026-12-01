@@ -1,60 +1,438 @@
 "use client";
 
-import * as React from "react";
 import Link from "next/link";
+import { Check } from "lucide-react";
+import { useActionState, useEffect, useId, useRef, useState, startTransition, type ReactNode } from "react";
 
-import { createOrderFormAction, type CreateOrderFormState } from "@/features/orders/actions";
+import type { CreateOrderFormState } from "@/features/orders/actions";
+import { calculateOrderTotals } from "@/features/orders/totals";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useActionFeedback } from "@/components/ui/action-feedback-provider";
+import type { GstTreatment } from "@/types/database";
 
+const steps = [
+  { name: "Customer", title: "Choose a customer", next: "Continue to items" },
+  { name: "Items", title: "Add garments", next: "Continue to delivery" },
+  { name: "Delivery", title: "Set delivery", next: "Review order" },
+  { name: "Review", title: "Review order", next: "Create order" },
+] as const;
+
+const sources = [
+  { value: "walk_in", label: "Walk-in" },
+  { value: "shopify_manual", label: "Shopify manual" },
+  { value: "whatsapp", label: "WhatsApp" },
+  { value: "other", label: "Other" },
+];
+const deliveryOptions = [
+  { value: "store_pickup", label: "Store pickup" },
+  { value: "self_delivery", label: "Self delivery" },
+  { value: "courier", label: "Courier" },
+];
+const selectClass = "min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm";
 const initialState: CreateOrderFormState = { ok: false, message: null, reviewOrders: false };
+const money = new Intl.NumberFormat("en-IN", { currency: "INR", style: "currency" });
+const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "UTC" });
 
-/** Dispatch manually so a recoverable action result does not reset uncontrolled item rows. */
-export function CreateOrderForm({ children }: { children: React.ReactNode }) {
-  const [state, formAction, pending] = React.useActionState(createOrderFormAction, initialState);
-  const submitting = React.useRef(false);
-  const actionId = React.useId();
-  const feedback = useActionFeedback();
-  const startAction = feedback?.startAction;
-  const finishAction = feedback?.finishAction;
+type FormControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
-  React.useEffect(() => {
+function selectedLabel(form: HTMLFormElement, name: string) {
+  const select = form.elements.namedItem(name);
+  return select instanceof HTMLSelectElement && select.value ? select.selectedOptions[0]?.label : undefined;
+}
+
+function readSummary(form: HTMLFormElement) {
+  const data = new FormData(form);
+  const value = (key: string) => String(data.get(key) ?? "").trim();
+  const customer = form.querySelector<HTMLInputElement>("#customerSearch");
+  const items = data.getAll("itemRowId").map((row) => ({
+    name: value("itemName_" + row),
+    garmentType: selectedLabel(form, "itemTypeId_" + row),
+    workflow: selectedLabel(form, "workflowId_" + row),
+    quantity: Number(value("itemQuantity_" + row) || 1),
+    unitPrice: Number(value("itemUnitPrice_" + row)),
+    discountAmount: Number(value("itemDiscountAmount_" + row)),
+    fit: selectedLabel(form, "fitReference_" + row),
+    customization: value("itemDescription_" + row),
+    color: value("itemColor_" + row),
+    completion: value("expectedCompletionDate_" + row),
+    delivery: selectedLabel(form, "deliveryTypeOverride_" + row),
+    notes: value("itemNotes_" + row),
+  })).filter((item) => item.name || item.garmentType || item.workflow);
+
+  const payment = Number(value("initialPaymentAmount"));
+  return {
+    items,
+    payment,
+    paymentMode: selectedLabel(form, "initialPaymentModeId"),
+    customer: value("customerId") ? customer?.value : undefined,
+    reference: value("referenceOrderId"),
+    source: selectedLabel(form, "source"),
+    orderDate: value("orderDate"),
+    delivery: selectedLabel(form, "deliveryType"),
+    address: value("deliveryAddress"),
+    promisedDate: value("promisedDeliveryDate"),
+    notes: value("notes"),
+    totals: calculateOrderTotals({
+      items,
+      gstRate: Number(value("orderGstRate")),
+      gstTreatment: (value("orderGstTreatment") || "not_applicable") as GstTreatment,
+      payment,
+    }),
+  };
+}
+
+function revealControl(control: FormControl) {
+  let parent = control.parentElement;
+  while (parent) {
+    if (parent instanceof HTMLDetailsElement) parent.open = true;
+    parent = parent.parentElement;
+  }
+  control.scrollIntoView({ block: "center" });
+  control.focus({ preventScroll: true });
+}
+
+function ReviewSection({ title, onEdit, children }: { title: string; onEdit: () => void; children: ReactNode }) {
+  return (
+    <div className="grid gap-2 border-b py-4 sm:grid-cols-[7rem_minmax(0,1fr)_auto] sm:items-start">
+      <h3 className="font-medium">{title}</h3>
+      <div className="min-w-0 space-y-2 break-words text-sm">{children}</div>
+      <Button type="button" variant="ghost" size="sm" className="min-h-11 justify-self-start sm:-mt-2" onClick={onEdit} aria-label={"Change " + title.toLowerCase()}>
+        Change
+      </Button>
+    </div>
+  );
+}
+
+export function CreateOrderForm({
+  today,
+  customerPicker,
+  itemBuilder,
+  gstFields,
+  paymentModes,
+  submitAction,
+}: {
+  today: string;
+  customerPicker: ReactNode;
+  itemBuilder: ReactNode;
+  gstFields: ReactNode;
+  paymentModes: { id: string; name: string }[];
+  submitAction: (previous: CreateOrderFormState, data: FormData) => Promise<CreateOrderFormState>;
+}) {
+  const [state, formAction, pending] = useActionState(submitAction, initialState);
+  const [step, setStep] = useState(0);
+  const [furthestStep, setFurthestStep] = useState(0);
+  const [returnToReview, setReturnToReview] = useState(false);
+  const [recordPayment, setRecordPayment] = useState(false);
+  const [deliveryType, setDeliveryType] = useState("store_pickup");
+  const [summary, setSummary] = useState<ReturnType<typeof readSummary>>();
+  const [validationError, setValidationError] = useState("");
+  const formRef = useRef<HTMLFormElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusTarget = useRef<FormControl | null>(null);
+  const submitting = useRef(false);
+  const actionId = useId();
+  const actionFeedback = useActionFeedback();
+  const startAction = actionFeedback?.startAction;
+  const finishAction = actionFeedback?.finishAction;
+
+  useEffect(() => {
     if (!pending) submitting.current = false;
     if (!pending || !startAction || !finishAction) return;
-    startAction(actionId, "Creating order...");
+    startAction(actionId, "Creating order…");
     return () => finishAction(actionId);
-  }, [actionId, finishAction, pending, startAction]);
+  }, [actionId, pending, startAction, finishAction]);
+
+  useEffect(() => {
+    const form = formRef.current;
+    if (!form) return;
+    let frame = 0;
+    const update = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => setSummary(readSummary(form)));
+    };
+    update();
+    form.addEventListener("input", update);
+    form.addEventListener("change", update);
+    form.addEventListener("click", update);
+    window.addEventListener("osplus:customer-selected", update);
+    return () => {
+      cancelAnimationFrame(frame);
+      form.removeEventListener("input", update);
+      form.removeEventListener("change", update);
+      form.removeEventListener("click", update);
+      window.removeEventListener("osplus:customer-selected", update);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (focusTarget.current) {
+      revealControl(focusTarget.current);
+      focusTarget.current = null;
+    }
+  }, [step]);
+
+  function goTo(target: number, edit = false) {
+    setValidationError("");
+    setReturnToReview(edit);
+    setStep(target);
+    setFurthestStep((current) => Math.max(current, target));
+    requestAnimationFrame(() => headingRef.current?.focus());
+  }
+
+  function validate(form: HTMLFormElement, through: number) {
+    const data = new FormData(form);
+    const control = (name: string) => form.elements.namedItem(name) as FormControl | null;
+    function fail(section: number, field: FormControl | null, message: string) {
+      setValidationError(message);
+      if (section === step && field) revealControl(field);
+      else {
+        focusTarget.current = field;
+        setStep(section);
+      }
+      return false;
+    }
+    if (!data.get("customerId")) {
+      return fail(0, form.querySelector("#customerSearch"), "Choose a customer from the search results or add a new one.");
+    }
+    for (let section = 0; section <= through; section++) {
+      const fields = form.querySelectorAll<FormControl>('[data-order-step="' + section + '"] input, [data-order-step="' + section + '"] select, [data-order-step="' + section + '"] textarea');
+      const invalid = Array.from(fields).find((field) => field.willValidate && !field.validity.valid);
+      if (invalid) {
+        const label = invalid.labels?.[0]?.textContent?.trim();
+        return fail(section, invalid, label ? label + ": " + invalid.validationMessage : invalid.validationMessage);
+      }
+      if (section !== 1) continue;
+      for (const row of data.getAll("itemRowId")) {
+        const name = control("itemName_" + row);
+        const type = control("itemTypeId_" + row);
+        const workflow = control("workflowId_" + row);
+        const hasDetails = ["itemDescription", "itemNotes", "itemColor", "expectedCompletionDate", "deliveryTypeOverride"]
+          .some((field) => control(field + "_" + row)?.value.trim())
+          || Number(control("itemQuantity_" + row)?.value || 1) !== 1
+          || Number(control("itemUnitPrice_" + row)?.value || 0) !== 0
+          || Number(control("itemDiscountAmount_" + row)?.value || 0) !== 0;
+        if (!name?.value.trim() && !type?.value && !workflow?.value && !hasDetails && row !== data.get("itemRowId")) continue;
+        if (!name?.value.trim()) return fail(1, name, "Enter a garment name.");
+        if (!type?.value) return fail(1, type, "Choose a garment type.");
+        if (!workflow?.value) return fail(1, workflow, "Choose a workflow for " + name.value + ".");
+      }
+    }
+    if (through === 3) {
+      const current = readSummary(form);
+      if (current.payment > current.totals.totalAmount) {
+        return fail(3, control("initialPaymentAmount"), "The payment cannot exceed the order total.");
+      }
+    }
+    return true;
+  }
 
   return (
     <form
-      action={formAction}
-      aria-busy={pending}
-      className="space-y-6"
+      ref={formRef}
+      noValidate
+      className="mx-auto max-w-6xl space-y-6"
       data-unsaved-guard="true"
       data-preserve-dirty-on-submit="true"
+      aria-busy={pending}
       onSubmit={(event) => {
+        if (event.target !== event.currentTarget) return;
         event.preventDefault();
         if (pending || submitting.current || state.reviewOrders) return;
-        const data = new FormData(event.currentTarget);
+        const form = event.currentTarget;
+        if (!validate(form, step)) return;
+        if (step < 3) {
+          setSummary(readSummary(form));
+          goTo(returnToReview ? 3 : step + 1);
+          return;
+        }
+        const data = new FormData(form);
         submitting.current = true;
-        React.startTransition(() => formAction(data));
+        startTransition(() => formAction(data));
       }}
     >
-      {children}
-      {state.message ? (
-        <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
-          <p>{state.message}</p>
-          <p className="mt-1">Your entered details are still here.</p>
-          {state.reviewOrders ? (
-            <Link className="mt-2 inline-block underline" href="/orders" target="_blank" rel="noopener noreferrer">
-              Open the order list before trying again
-            </Link>
-          ) : null}
+      <header>
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <Link href="/orders" className="underline-offset-4 hover:underline">Orders</Link>
+          <span aria-hidden="true">/</span>
+          <span>New order</span>
         </div>
-      ) : null}
-      <Button type="submit" disabled={pending || state.reviewOrders}>
-        {pending ? "Creating order..." : "Create order"}
-      </Button>
+        <h1 className="text-2xl font-semibold tracking-tight">Create order</h1>
+      </header>
+      <fieldset disabled={pending} className="min-w-0 space-y-6">
+        <nav aria-label="Order creation steps" className="border-b">
+          <ol className="flex flex-wrap gap-x-4 gap-y-1 sm:gap-x-8">
+            {steps.map((entry, index) => (
+              <li key={entry.name}>
+                <button
+                  type="button"
+                  aria-current={step === index ? "step" : undefined}
+                  disabled={index > furthestStep}
+                  className={"flex min-h-11 items-center gap-1.5 border-b-2 px-1 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring " + (index === step ? "border-foreground font-semibold" : "border-transparent text-muted-foreground enabled:hover:text-foreground")}
+                  onClick={() => {
+                    const form = formRef.current;
+                    if (index <= step || (form && validate(form, index - 1))) goTo(index);
+                  }}
+                >
+                  {index < furthestStep && index !== step ? <Check className="size-4" aria-hidden="true" /> : <span className="sr-only">Step {index + 1} </span>}
+                  {entry.name}
+                </button>
+              </li>
+            ))}
+          </ol>
+        </nav>
+
+        <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_17rem]">
+          <div className="min-w-0 space-y-5">
+            <h2 ref={headingRef} tabIndex={-1} className="scroll-m-20 text-xl font-semibold focus:outline-none">{steps[step].title}</h2>
+            {validationError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{validationError}</p>}
+            <section hidden={step !== 0} data-order-step="0" className="space-y-5">
+              {customerPicker}
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-2">
+                  <Label htmlFor="source">Source</Label>
+                  <select id="source" name="source" defaultValue="walk_in" className={selectClass}>
+                    {sources.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="referenceOrderId">Reference ID <span className="text-muted-foreground">(optional)</span></Label>
+                  <Input id="referenceOrderId" name="referenceOrderId" />
+                </div>
+              </div>
+              <details className="border-y">
+                <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Order date and notes</summary>
+                <div className="grid gap-4 pb-4 sm:grid-cols-2">
+                  <div className="grid gap-2">
+                    <Label htmlFor="orderDate">Order date</Label>
+                    <Input id="orderDate" name="orderDate" type="date" defaultValue={today} required />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor="notes">Internal order notes</Label>
+                    <Input id="notes" name="notes" />
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <section hidden={step !== 1} data-order-step="1">{itemBuilder}</section>
+
+            <section hidden={step !== 2} data-order-step="2" className="space-y-4">
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-2">
+                  <Label htmlFor="deliveryType">Delivery method</Label>
+                  <select id="deliveryType" name="deliveryType" value={deliveryType} onChange={(event) => setDeliveryType(event.target.value)} className={selectClass}>
+                    {deliveryOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="promisedDeliveryDate">Promised date <span className="text-muted-foreground">(optional)</span></Label>
+                  <Input id="promisedDeliveryDate" name="promisedDeliveryDate" type="date" />
+                </div>
+              </div>
+              <div hidden={deliveryType === "store_pickup"} className="space-y-2">
+                <Label htmlFor="deliveryAddress">Delivery address <span className="text-muted-foreground">(optional)</span></Label>
+                <Input id="deliveryAddress" name="deliveryAddress" disabled={deliveryType === "store_pickup"} />
+              </div>
+            </section>
+
+            <section hidden={step !== 3} data-order-step="3" className="space-y-5">
+              <div className="border-t">
+                <ReviewSection title="Customer" onEdit={() => goTo(0, true)}>
+                  <p className="font-medium">{summary?.customer}</p>
+                  <p className="text-muted-foreground">{summary?.source}{summary?.reference && " · Ref " + summary.reference}{summary?.orderDate && " · " + date.format(new Date(summary.orderDate))}</p>
+                  {summary?.notes && <p>{summary.notes}</p>}
+                </ReviewSection>
+                <ReviewSection title="Garments" onEdit={() => goTo(1, true)}>
+                  {summary?.items.map((item, index) => (
+                    <div key={index}>
+                      <p className="font-medium">{item.name} × {item.quantity} <span className="text-muted-foreground">· {money.format(item.unitPrice)} each</span></p>
+                      <p className="text-muted-foreground">{[item.garmentType, item.workflow, item.fit, item.color].filter(Boolean).join(" · ")}</p>
+                      {item.customization && <p>{item.customization}</p>}
+                      {item.notes && <p className="text-muted-foreground">{item.notes}</p>}
+                      {(item.completion || item.delivery || item.discountAmount > 0) && <p className="text-muted-foreground">{[
+                        item.completion && "Expected " + date.format(new Date(item.completion)),
+                        item.delivery,
+                        item.discountAmount > 0 && money.format(item.discountAmount) + " discount",
+                      ].filter(Boolean).join(" · ")}</p>}
+                    </div>
+                  ))}
+                </ReviewSection>
+                <ReviewSection title="Delivery" onEdit={() => goTo(2, true)}>
+                  <p>{summary?.delivery}{summary?.promisedDate && " · " + date.format(new Date(summary.promisedDate))}</p>
+                  {summary?.address && <p>{summary.address}</p>}
+                </ReviewSection>
+              </div>
+
+              {gstFields}
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 border-t pt-2 text-sm font-medium">
+                <input type="checkbox" checked={recordPayment} onChange={(event) => setRecordPayment(event.target.checked)} className="size-4" />
+                Record a payment
+              </label>
+              <fieldset hidden={!recordPayment} disabled={!recordPayment} className={recordPayment ? "grid gap-4 sm:grid-cols-2" : "hidden"}>
+                <div className="grid gap-2">
+                  <Label htmlFor="initialPaymentAmount">Amount paid</Label>
+                  <Input id="initialPaymentAmount" name="initialPaymentAmount" type="number" min="0.01" step="0.01" required />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="initialPaymentModeId">Payment mode</Label>
+                  <select id="initialPaymentModeId" name="initialPaymentModeId" className={selectClass}>
+                    <option value="">No payment mode</option>
+                    {paymentModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
+                  </select>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="initialPaymentDate">Payment date</Label>
+                  <Input id="initialPaymentDate" name="initialPaymentDate" type="date" defaultValue={today} />
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="initialPaymentReference">Payment reference</Label>
+                  <Input id="initialPaymentReference" name="initialPaymentReference" />
+                </div>
+                <div className="grid gap-2 sm:col-span-2">
+                  <Label htmlFor="initialPaymentNotes">Payment notes</Label>
+                  <Input id="initialPaymentNotes" name="initialPaymentNotes" />
+                </div>
+              </fieldset>
+            </section>
+
+            {state.message && (
+              <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
+                <p>{state.message}</p>
+                <p className="mt-1">Your entered details are still here.</p>
+                {state.reviewOrders && <Link className="mt-2 inline-block underline" href="/orders" target="_blank" rel="noopener noreferrer">Open the order list before trying again</Link>}
+              </div>
+            )}
+          </div>
+
+          <aside aria-label="Order summary" className="min-w-0 space-y-3 rounded-md bg-muted/50 p-4 lg:sticky lg:top-24">
+            <h2 className="font-semibold">Order summary</h2>
+            <p className="break-words text-sm">{summary?.customer ?? "Customer not selected"}{summary?.items.length ? " · " + summary.items.length + (summary.items.length === 1 ? " garment line" : " garment lines") : ""}</p>
+            {summary?.reference && <p className="break-words text-sm text-muted-foreground">Ref {summary.reference}</p>}
+            {summary && (step === 3 || summary.items.length > 0) && (
+              <dl className="space-y-2 text-sm tabular-nums">
+                <div className="flex justify-between gap-2"><dt>Subtotal</dt><dd>{money.format(summary.totals.subtotal)}</dd></div>
+                {step === 3 && <>
+                  {summary.totals.discountAmount > 0 && <div className="flex justify-between gap-2"><dt>Discounts</dt><dd>−{money.format(summary.totals.discountAmount)}</dd></div>}
+                  <div className="flex justify-between gap-2"><dt>GST</dt><dd>{money.format(summary.totals.gstAmount)}</dd></div>
+                  <div className="flex justify-between gap-2 border-t pt-2 font-semibold"><dt>Total</dt><dd>{money.format(summary.totals.totalAmount)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>Paid{summary.paymentMode && summary.payment > 0 ? " · " + summary.paymentMode : ""}</dt><dd>{money.format(summary.totals.amountPaid)}</dd></div>
+                  <div className="flex justify-between gap-2 font-medium"><dt>Balance</dt><dd>{money.format(summary.totals.balance)}</dd></div>
+                </>}
+              </dl>
+            )}
+          </aside>
+        </div>
+
+        <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-3 border-t bg-background py-3">
+          {step > 0 && <Button type="button" variant="outline" className="min-h-11" onClick={() => goTo(returnToReview ? 3 : step - 1)}>Back</Button>}
+          {step === 3 && <p className="order-first basis-full text-sm text-muted-foreground sm:order-none sm:basis-auto">Creating this order adds its garments to production.</p>}
+          <Button type="submit" className="ml-auto min-h-11" disabled={pending || state.reviewOrders}>
+            {pending ? "Creating order…" : returnToReview ? "Return to review" : steps[step].next}
+          </Button>
+        </div>
+      </fieldset>
     </form>
   );
 }

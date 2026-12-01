@@ -96,9 +96,30 @@ export default async function OrderDetailPage({
   if (imported) {
     const setup=imported.availability==="available"?await getShopifyManagerSetup(orderId):null;
     const display=setup?await getShopifyDraftPreviews(imported,setup):imported;
-    return <ShopifyImportedOrder order={display} setup={setup&&display.availability==="available"
-      ?<ShopifyDraftSetupForm key={`${setup.sourceRevisionId}:${setup.version}`} view={setup} lines={display.lines} sourceCustomerName={display.customer.name} submitAction={shopifyDraftSetupAction} searchOptions={searchShopifySetupOptions}/>
-      :<p role="status" className="text-sm text-muted-foreground">Manager setup becomes available after the complete order details have been synced.</p>}/>;
+    if (!setup || display.availability !== "available") return <ShopifyImportedOrder order={display} />;
+    let productionHoldReason: string | undefined;
+    if (display.cancelledAt) {
+      productionHoldReason = "This order was cancelled in Shopify.";
+    } else if (display.currency !== "INR") {
+      productionHoldReason = "This order uses a currency other than INR and needs separate handling.";
+    } else if (display.payment.availability !== "available" || display.payment.productionHeld ||
+      display.payment.validation !== "source_consistent" || !display.payment.status ||
+      display.payment.status === "REFUNDED" || display.payment.status === "PARTIALLY_REFUNDED") {
+      productionHoldReason = "Review the Shopify payment details before starting production.";
+    } else if (display.lines.some((line) => line.isGiftCard || !line.requiresShipping || line.currentQuantity !== line.quantity)) {
+      productionHoldReason = "This order contains items with changed quantities or items that need separate handling.";
+    }
+    return <ShopifyImportedOrder order={display} setup={
+      <ShopifyDraftSetupForm
+        key={`${setup.sourceRevisionId}:${setup.version}`}
+        view={setup}
+        lines={display.lines}
+        sourceCustomerName={display.customer.name}
+        productionHoldReason={productionHoldReason}
+        submitAction={shopifyDraftSetupAction}
+        searchOptions={searchShopifySetupOptions}
+      />
+    } />;
   }
   const {
     context,

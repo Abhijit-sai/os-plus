@@ -41,13 +41,17 @@ const imports = {
   "@/features/orders/delivery-date": { deliveryDayOffset: () => null },
   "@/features/orders/shopify-imported": { getImportedShopifyOrders: async () => [], getRetainedShopifyBusinessOrder: async () => null },
   "@/features/orders/shopify-setup": {},
-  "@/features/orders/shopify-setup-actions": {}
+  "@/features/orders/shopify-setup-actions": {},
+  "@/integrations/shopify/import-shortcut": { getShopifyImportWorkspace: async () => null },
+  "@/integrations/shopify/import-presentation": { currentShopifyIndiaDate: () => "2026-12-01" },
+  "../settings/shopify/unified-actions": {},
 };
 for (const [path, name] of [
   ["orders/shopify-imported-order", "ShopifyImportedOrder"], ["orders/shopify-draft-setup-form", "ShopifyDraftSetupForm"],
   ["attachments/attachment-panel", "AttachmentPanel"], ["communications/order-message-dialog", "OrderMessageDialog"],
   ["item-types/item-type-icon", "ItemTypeIcon"], ["orders/add-payment-dialog", "AddPaymentDialog"],
   ["orders/shopify-payment-panel", "ShopifyPaymentPanel"], ["orders/add-order-items-dialog", "AddOrderItemsDialog"],
+  ["orders/shopify-delivery-assignment", "ShopifyDeliveryAssignment"], ["settings/shopify-simple-setup", "ShopifyOrdersImport"],
   ["orders/customer-context-sheet", "CustomerContextSheet"], ["orders/edit-order-dialog", "EditOrderDialog"],
   ["production/item-workflow-panel", "ItemWorkflowPanel"]
 ]) imports[`@/components/${path}`] = { [name]: () => null };
@@ -129,6 +133,33 @@ test("unstarted work stays Not started; skipped work does not announce delivery"
   const skipped = await renderDetail({ status: "completed", stageStatus: "skipped", current: false, workflowStatus: "completed" });
   assert.equal(field(skipped, "Internal stage"), "Completed");
   assert.equal(field(skipped, "Public status"), "completed");
+});
+
+test("imported order review surfaces known source holds before enabling production", async () => {
+  const line = { isGiftCard: false, requiresShipping: true, currentQuantity: 1, quantity: 1 };
+  const payment = { availability: "available", productionHeld: false, validation: "source_consistent", status: "PAID" };
+  const source = { availability: "available", cancelledAt: null, customer: { name: "Fictional buyer" }, currency: "INR", payment, lines: [line] };
+
+  async function reason(patch) {
+    const { default: Page } = load("../src/app/(tenant)/orders/[orderId]/page.tsx", {
+      ...imports,
+      "@/features/orders/queries": {},
+      "@/features/orders/shopify-imported": {
+        getImportedShopifyOrders: async () => [{ ...source, ...patch }],
+        getShopifyDraftPreviews: async (order) => order,
+      },
+      "@/features/orders/shopify-setup": { getShopifyManagerSetup: async () => ({ sourceRevisionId: "fictional", version: 0 }) },
+    });
+    const page = await Page({ params: Promise.resolve({ orderId: "test" }) });
+    return page.props.setup.props.productionHoldReason;
+  }
+
+  assert.equal(await reason({}), undefined);
+  assert.match(await reason({ cancelledAt: "2026-12-01" }), /cancelled/);
+  assert.match(await reason({ currency: "USD" }), /currency other than INR/);
+  assert.match(await reason({ payment: { ...payment, status: "REFUNDED" } }), /payment details/);
+  assert.match(await reason({ lines: [{ ...line, currentQuantity: 0 }] }), /changed quantities/);
+  assert.match(await reason({ lines: [{ ...line, requiresShipping: false }] }), /separate handling/);
 });
 
 function findElement(node, predicate) {
