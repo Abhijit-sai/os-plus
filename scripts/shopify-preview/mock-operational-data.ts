@@ -61,18 +61,28 @@ export async function getProductionPageData() {
 }
 
 export async function getOrderDetailPageData(orderId: string) {
-  const isShopify = orderId.endsWith("order") && orderId !== "local-order" && orderId !== "paid-order";
+  const isShopify = orderId === "shopify-order" || orderId === "held-order";
   const localSale = { ...order, promised_delivery_date: null };
-  const sale = orderId === "paid-order" ? { ...order, amount_paid: order.total_amount, payment_status: "paid" } : isShopify ? imported : localSale;
+  const sale = orderId === "paid-order" ? { ...order, amount_paid: order.total_amount, payment_status: "paid" }
+    : orderId === "unpaid-order" ? { ...localSale, amount_paid: 0, payment_status: "unpaid" }
+    : isShopify ? imported : localSale;
   const item = isShopify ? pants : { ...line, customer_measurement_id: measurement.id };
+  const items = orderId === "shopify-order" ? [item, {
+    ...item,
+    id: "long-garment",
+    name: "Long garment with contrast hand embroidery, hand-painted lettering and matching fabric panels — CustomFinishReferenceWithNoWordBreaks1234567890"
+  }] : [item];
   const mode = { id: "upi", name: "UPI", is_active: true };
-  const payments = isShopify ? [] : [{ id: "receipt", amount: sale.amount_paid, payment_date: "2026-12-01", payment_mode_id: mode.id }];
+  const payments = isShopify || !sale.amount_paid ? [] : [{ id: "receipt", amount: sale.amount_paid, payment_date: "2026-12-01", payment_mode_id: mode.id }];
   const iteration = await getProductionItemPageData("running");
-  const stages = iteration.stageInstances.map((row) => ({ ...row, order_item_id: item.id }));
-  return { context, order: sale, customer: buyer, items: [item], payments, itemTypes: [itemType],
-    workflows: [workflow], paymentModes: [mode], workflowInstances: [{ ...iteration.workflowInstance, order_item_id: item.id }],
+  const stages = items.flatMap(({ id }) => iteration.stageInstances.map((row) => ({ ...row, id: `${id}-${row.id}`, order_item_id: id })));
+  return { context, order: sale, customer: buyer, items, payments, itemTypes: [itemType],
+    workflows: [workflow], paymentModes: [mode], workflowInstances: items.map(({ id }) => ({
+      ...iteration.workflowInstance, id: `${id}-flow`, order_item_id: id,
+      current_stage_instance_id: `${id}-${iteration.workflowInstance.current_stage_instance_id}`
+    })),
     workflowStages: [], stageInstances: stages, stageMasters: iteration.stages,
-    workLogs: iteration.workLogs.map((log) => ({ ...log, order_item_id: item.id })),
+    workLogs: iteration.workLogs.map((log) => ({ ...log, order_item_id: item.id, stage_instance_id: `${item.id}-${log.stage_instance_id}` })),
     workers: [worker], workerWorkgroups: iteration.workerWorkgroups, stageWorkgroups: iteration.stageWorkgroups, workgroups: [workgroup], contributionRules: [],
     contributionCorrections: [], itemHistory: [], customerStatuses: [], customerOrders: [], customerOrderItems: [],
     customerMeasurements: [measurement], measurementFields: [], orderItemAttachments: [], standardSizes: [],

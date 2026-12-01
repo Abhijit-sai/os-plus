@@ -2,7 +2,7 @@ import { Badge } from "@/components/ui/badge";
 import type { BadgeProps } from "@/components/ui/badge";
 
 const successTokens = ["paid", "completed", "delivered", "finalized", "active", "present", "ready"];
-const warningTokens = ["partial", "draft", "reviewed", "in_progress", "due", "half_day"];
+const warningTokens = ["unpaid", "partial", "draft", "reviewed", "in_progress", "due", "half_day"];
 const destructiveTokens = ["overdue", "delayed", "blocked", "cancelled", "absent", "suspended"];
 
 function getVariant(value: string): BadgeProps["variant"] {

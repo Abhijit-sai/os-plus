@@ -13,7 +13,7 @@ export default async function OperationsPreview({ params, searchParams }: {
   if (["ready", "running", "blocked", "held", "readonly"].includes(surface)) {
     return <Workflow params={Promise.resolve({ itemId: surface })} />;
   }
-  if (["local-order", "paid-order", "shopify-order", "held-order"].includes(surface)) {
+  if (["local-order", "paid-order", "unpaid-order", "shopify-order", "held-order"].includes(surface)) {
     return <Order params={Promise.resolve({ orderId: surface })} />;
   }
   if (surface === "returning" || surface === "new") {

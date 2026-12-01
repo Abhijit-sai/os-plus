@@ -429,55 +429,57 @@ export default async function OrderDetailPage({
 
                 return (
                   <div key={item.id} className="min-w-0 py-3">
-                    <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-                      <div className="min-w-0 space-y-1">
+                    <div className="flex items-start gap-x-3 sm:gap-x-4">
+                      <div className="min-w-0 flex-1 space-y-1">
                         <h3 className="break-words text-base font-semibold sm:text-lg">{item.name} × {item.quantity}</h3>
                         <div className="flex flex-wrap items-center gap-2 text-sm">
-                          <p className="font-medium">{internalStageLabel}</p>
+                          <p className="min-w-0 break-words font-medium">{internalStageLabel}</p>
                           {(currentStage || internalStageLabel.toLowerCase() !== effectiveItemStatus.replaceAll("_", " ")) && (
                             <StatusBadge value={currentStage?.status ?? effectiveItemStatus} />
                           )}
                         </div>
                       </div>
                       {itemStages.length > 0 && (
-                            <Dialog
-                              title={`${item.name} workflow`}
-                              compactHeader
-                              className="max-w-2xl"
-                              placement="side"
-                              trigger={
-                                <span className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent">
-                                  View workflow
-                                </span>
-                              }
-                            >
-                              <ItemWorkflowPanel
-                                item={item}
-                                order={order}
-                                shopifySummary={shopifySummary}
-                                workflow={workflowById.get(item.workflow_id) ?? null}
-                                workflows={workflows}
-                                itemType={itemTypeById.get(item.item_type_id) ?? null}
-                                workflowInstance={workflowInstance ?? null}
-                                 stageInstances={itemStages}
-                                 workflowStages={workflowStages.filter((workflowStage) => workflowStage.workflow_id === item.workflow_id)}
-                                stages={stageMasters}
-                                workers={workers}
-                                workerWorkgroups={workerWorkgroups}
-                                stageWorkgroups={stageWorkgroups}
-                                workgroups={workgroups}
-                                 workLogs={workLogs.filter((log) => log.order_item_id === item.id)}
-                                 contributionRules={contributionRules.filter((rule) => rule.item_type_id === item.item_type_id)}
-                                 contributionCorrections={contributionCorrections.filter((correction) => correction.order_item_id === item.id)}
-                                 canManageProduction={canManageProduction}
-                                 canCorrectCompletedContributions={context.membership.role === "owner_admin"}
-                                 canViewContributionAmounts={context.membership.role === "owner_admin"}
-                                history={itemHistory.filter((event) => event.order_item_id === item.id)}
-                                linkedMeasurement={linkedMeasurement ?? null}
-                                linkedStandardSize={linkedStandardSize ?? null}
-                                variant="pane"
-                              />
-                            </Dialog>
+                        <div className="shrink-0">
+                          <Dialog
+                            title={`${item.name} workflow`}
+                            compactHeader
+                            className="max-w-2xl"
+                            placement="side"
+                            trigger={
+                              <span className="inline-flex min-h-11 items-center whitespace-nowrap rounded-md border px-3 text-sm font-medium hover:bg-accent">
+                                View workflow
+                              </span>
+                            }
+                          >
+                            <ItemWorkflowPanel
+                              item={item}
+                              order={order}
+                              shopifySummary={shopifySummary}
+                              workflow={workflowById.get(item.workflow_id) ?? null}
+                              workflows={workflows}
+                              itemType={itemTypeById.get(item.item_type_id) ?? null}
+                              workflowInstance={workflowInstance ?? null}
+                              stageInstances={itemStages}
+                              workflowStages={workflowStages.filter((workflowStage) => workflowStage.workflow_id === item.workflow_id)}
+                              stages={stageMasters}
+                              workers={workers}
+                              workerWorkgroups={workerWorkgroups}
+                              stageWorkgroups={stageWorkgroups}
+                              workgroups={workgroups}
+                              workLogs={workLogs.filter((log) => log.order_item_id === item.id)}
+                              contributionRules={contributionRules.filter((rule) => rule.item_type_id === item.item_type_id)}
+                              contributionCorrections={contributionCorrections.filter((correction) => correction.order_item_id === item.id)}
+                              canManageProduction={canManageProduction}
+                              canCorrectCompletedContributions={context.membership.role === "owner_admin"}
+                              canViewContributionAmounts={context.membership.role === "owner_admin"}
+                              history={itemHistory.filter((event) => event.order_item_id === item.id)}
+                              linkedMeasurement={linkedMeasurement ?? null}
+                              linkedStandardSize={linkedStandardSize ?? null}
+                              variant="pane"
+                            />
+                          </Dialog>
+                        </div>
                       )}
                     </div>
                     {itemStages.length > 0 && (

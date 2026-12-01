@@ -91,6 +91,7 @@ try {
   await totals.getByText(/Last payment.*₹2,000.00 via UPI/).waitFor();
   await totals.locator('summary').filter({ hasText: 'View payment history' }).click();
   await totals.getByRole('cell', { name: 'UPI', exact: true }).waitFor();
+  assert.match(await totals.getByText('partially paid', { exact: true }).getAttribute('class'), /\bbg-amber-50\b/);
   const garments = detail.getByRole('region', { name: 'Garments' });
   const garmentBounds = await garments.boundingBox();
   const summaryBounds = await totals.boundingBox();
@@ -137,12 +138,37 @@ try {
   await detail.getByRole('dialog', { name: 'Record payment' }).getByLabel('Amount received').waitFor();
   await visit('paid-order', 'Order ORD-000141', detail);
   assert.equal(await record.count(), 0);
+  await totals.locator('summary').filter({ hasText: 'View payment history' }).click();
+  assert.match(await totals.getByText('paid', { exact: true }).getAttribute('class'), /\bbg-emerald-50\b/);
+  await visit('unpaid-order', 'Order ORD-000141', detail);
+  await totals.locator('summary').filter({ hasText: 'View payment history' }).click();
+  assert.match(await totals.getByText('unpaid', { exact: true }).getAttribute('class'), /\bbg-amber-50\b/);
+  await totals.getByText('No payments recorded yet.', { exact: true }).waitFor();
   await visit('shopify-order', 'Shopify order PT-2418', detail);
   await detail.getByRole('heading', { name: 'Shopify customizations' }).waitFor();
   await detail.getByRole('region', { name: 'Garments' }).getByText('38 inches', { exact: true }).filter({ visible: true }).waitFor();
   await totals.getByText('Shopify total', { exact: true }).waitFor();
   assert.equal(await totals.getByText('Balance due', { exact: true }).count(), 0);
   assert.equal(await record.count(), 0);
+  const shortTitle = garments.getByRole('heading', { name: /^Wide-leg trousers/ });
+  const longTitle = garments.getByRole('heading', { name: /^Long garment with contrast hand embroidery/ });
+  const workflowActions = garments.getByText('View workflow', { exact: true });
+  assert.equal(await workflowActions.count(), 2);
+  for (const width of [1440, 1024, 390, 320]) {
+    await detail.setViewportSize({ width, height: 940 });
+    const [short, long, firstAction, secondAction] = await Promise.all([
+      shortTitle.boundingBox(),
+      longTitle.boundingBox(),
+      workflowActions.first().boundingBox(),
+      workflowActions.last().boundingBox()
+    ]);
+    assert.ok(long.height > short.height, `The long garment name wraps at ${width}px`);
+    assert.ok(long.x + long.width <= secondAction.x, `Title and action have separate space at ${width}px`);
+    assert.ok(Math.abs(firstAction.x - secondAction.x) <= 1, `Workflow actions align at ${width}px`);
+    assert.ok(Math.abs(long.y - secondAction.y) <= 1, `Workflow action stays beside the garment name at ${width}px`);
+    await noOverflow(detail);
+  }
+  await detail.setViewportSize({ width: 1024, height: 800 });
   await delivery.getByText('Not assigned', { exact: true }).waitFor();
   assert.equal(await delivery.getByRole('button', { name: 'Set promised date', exact: true }).count(), 0);
   await delivery.getByRole('button', { name: 'Assign delivery', exact: true }).click();
