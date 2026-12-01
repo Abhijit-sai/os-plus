@@ -12,7 +12,7 @@ export default async function NewOrderPage({
 }) {
   const { customerId } = (await searchParams) ?? {};
   const { context, customers, itemTypes, workflows, paymentModes, customerMeasurements, measurementFields, standardSizes } =
-    await getNewOrderPageData();
+    await getNewOrderPageData(customerId);
 
   return (
     <CreateOrderForm

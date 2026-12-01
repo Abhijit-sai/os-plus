@@ -15,6 +15,7 @@ import { PageHeader } from "@/components/layout/page-header";
 import { ItemTypeIcon } from "@/components/item-types/item-type-icon";
 import { ProductionFilterBar } from "@/components/production/production-filter-bar";
 import { ItemWorkflowPanel } from "@/components/production/item-workflow-panel";
+import { hasPermission } from "@/lib/permissions/roles";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 
@@ -257,15 +258,15 @@ export default async function ProductionPage({
     return matchesSearch && matchesQueueFilter(row) && matchesWorkflow && matchesItemType;
   });
   const queueOptions = [
-    { value: "active", label: "Active workshop", count: activeRows.length, hint: "Work still in production" },
-    { value: "completed", label: "Production complete", count: completedRows.length, hint: "Awaiting delivery confirmation" },
+    { value: "active", label: "Active workshop", count: activeRows.length },
+    { value: "completed", label: "Production complete", count: completedRows.length },
     { value: "ready", label: "Ready", count: readyRows.length },
     { value: "in_progress", label: "In progress", count: inProgressRows.length },
     { value: "blocked", label: "Blocked", count: blockedRows.length },
     { value: "due_soon", label: "Due soon", count: dueSoonRows.length },
     { value: "delayed", label: "Delayed", count: delayedRows.length },
     { value: "uninitialized", label: "Uninitialized", count: uninitializedRows.length },
-    { value: "delivered", label: "Delivered", count: deliveredRows.length, hint: "Completed handoff" }
+    { value: "delivered", label: "Delivered", count: deliveredRows.length }
   ];
   const gridClassName = "grid gap-3 lg:grid-cols-[1.2fr_0.9fr_0.9fr_0.85fr_0.85fr_0.75fr_44px]";
   const addWorkflowParams = (params: URLSearchParams, workflowIds = selectedWorkflowIds) => {
@@ -482,43 +483,8 @@ export default async function ProductionPage({
     <div className="space-y-5">
       <PageHeader
         title="Production"
-        description="Item-level workflow queue. Orders are commercial; these items are production units."
         actions={context.membership.role === "owner_admin" ? <Button asChild variant="outline"><Link href="/worker-contributions">Worker contributions</Link></Button> : undefined}
       />
-
-      <div className="grid gap-3 md:grid-cols-4 xl:grid-cols-8">
-        {queueOptions.map((option) => {
-          const selected = queueFilter === option.value || (!resolvedSearchParams?.queue && option.value === "active");
-
-          return (
-            <Link
-              key={option.value}
-              href={queueHref(option.value)}
-              className={`rounded-[14px] border bg-card p-4 text-card-foreground shadow-sm transition-colors hover:bg-muted/40 ${
-                selected ? "border-primary ring-2 ring-primary/10" : ""
-              }`}
-            >
-              <div className={`mb-3 h-1.5 w-10 rounded-full ${selected ? "bg-primary" : "bg-muted"}`} />
-              <p className="text-xs font-medium text-muted-foreground">{option.label}</p>
-              <p className="mt-2 text-2xl font-semibold leading-none">{option.count}</p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {option.hint ??
-                  (option.value === "ready"
-                    ? "Waiting for worker"
-                    : option.value === "in_progress"
-                      ? "Currently worked"
-                      : option.value === "blocked"
-                        ? "Needs attention"
-                        : option.value === "due_soon"
-                          ? "Within 2 days"
-                          : option.value === "delayed"
-                            ? "Past expected date"
-                            : "Needs setup")}
-              </p>
-            </Link>
-          );
-        })}
-      </div>
 
       <ProductionFilterBar
         activeView={activeView}
@@ -537,6 +503,25 @@ export default async function ProductionPage({
         selectedWorkflowLabel={selectedWorkflowLabel}
         workflows={workflows}
       />
+
+      <nav aria-label="Filter production queue" className="flex flex-wrap gap-2">
+        {queueOptions.map((option) => {
+          const selected = queueFilter === option.value || (!resolvedSearchParams?.queue && option.value === "active");
+
+          return (
+            <Link
+              key={option.value}
+              href={queueHref(option.value)}
+              aria-current={selected ? "page" : undefined}
+              className={`inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring ${
+                selected ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"
+              }`}
+            >
+              {option.label} <span className="tabular-nums opacity-75">{option.count}</span>
+            </Link>
+          );
+        })}
+      </nav>
 
       {activeView === "list" ? (
       <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
@@ -778,7 +763,7 @@ export default async function ProductionPage({
             <div className="mb-4 flex items-start justify-between gap-4">
               <div>
                 <h2 className="text-lg font-semibold leading-tight">Workflow</h2>
-                <p className="mt-1 text-sm text-muted-foreground">Actionable production workflow pane.</p>
+                {search && <p className="mt-1 break-words text-sm text-muted-foreground">Search · {search}</p>}
               </div>
               <Button asChild type="button" variant="ghost" size="icon" aria-label="Close">
                 <Link href={closePaneHref}>
@@ -786,7 +771,7 @@ export default async function ProductionPage({
                 </Link>
               </Button>
             </div>
-            <ItemWorkflowPanel {...selectedWorkflowData} variant="pane" />
+            <ItemWorkflowPanel {...selectedWorkflowData} canManageProduction={hasPermission(context.membership.role, "production:manage")} variant="pane" />
           </div>
         </div>
       ) : null}

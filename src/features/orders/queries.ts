@@ -1,6 +1,7 @@
 import "server-only";
 
 import { notFound } from "next/navigation";
+import { z } from "zod";
 
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/server";
 import { requireTenantContext } from "@/lib/tenant/context";
@@ -92,7 +93,7 @@ export async function getOrdersPageData(search?: string | null, filters: {
   };
 }
 
-export async function getNewOrderPageData() {
+export async function getNewOrderPageData(customerId?: string) {
   const context = await requireTenantContext();
   const supabase = createSupabaseServiceRoleClient();
 
@@ -154,9 +155,18 @@ export async function getNewOrderPageData() {
     }
   }
 
+  const recentCustomers = customers.data ?? [];
+  const requestedCustomer = z.string().uuid().safeParse(customerId);
+  if (requestedCustomer.success && !recentCustomers.some((customer) => customer.id === requestedCustomer.data)) {
+    const selected = await supabase.from("customers").select("*").eq("tenant_id", context.tenant.id)
+      .eq("id", requestedCustomer.data).is("deleted_at", null).maybeSingle();
+    if (selected.error) throw new Error(`Unable to load the selected customer: ${selected.error.message}`);
+    if (selected.data) recentCustomers.unshift(selected.data);
+  }
+
   return {
     context,
-    customers: customers.data ?? [],
+    customers: recentCustomers,
     itemTypes: itemTypes.data ?? [],
     workflows: workflows.data ?? [],
     paymentModes: paymentModes.data ?? [],

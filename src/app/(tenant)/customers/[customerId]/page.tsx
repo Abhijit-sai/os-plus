@@ -155,17 +155,27 @@ export default async function CustomerDetailPage({
     measurementFields,
     measurements,
     orderHistoryRows,
+    activeOrderRows,
+    orderItems,
     summary,
   } = await getCustomerDetailPageData(customerId);
   const itemTypeById = new Map(
     itemTypes.map((itemType) => [itemType.id, itemType]),
   );
 
+  const garmentsByOrder = new Map<string, string[]>();
+  for (const item of orderItems) {
+    const names = garmentsByOrder.get(item.order_id) ?? [];
+    names.push(item.name);
+    garmentsByOrder.set(item.order_id, names);
+  }
+  const recentMeasurements = [...measurements].sort((first, second) => second.updated_at.localeCompare(first.updated_at));
+
   return (
     <div className="space-y-5">
       <PageHeader
         title={customer.name}
-        description={`${customer.phone ?? "No phone"}${customer.email ? ` · ${customer.email}` : ""}`}
+        description={[customer.phone, customer.email].filter(Boolean).join(" · ")}
         actions={
           <>
             <Button asChild variant="outline">
@@ -184,6 +194,191 @@ export default async function CustomerDetailPage({
         }
       />
 
+      <section aria-labelledby="customer-active-orders" className="space-y-3 border-t pt-4">
+        <h2 id="customer-active-orders" className="text-lg font-semibold">Active orders</h2>
+        {activeOrderRows.length ? <ul className="divide-y rounded-md bg-muted/35 px-4">
+          {activeOrderRows.map(({ order }) => (
+            <li key={order.id} className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm">
+              <div className="min-w-0 space-y-1">
+                <p className="break-words font-medium">{order.reference_order_id ? order.reference_order_id + " · " : ""}{order.order_number}</p>
+                <p className="break-words text-muted-foreground">
+                  {[...(garmentsByOrder.get(order.id) ?? []).slice(0, 2), order.order_status === "in_progress" ? "In production" : formatStatus(order.order_status)].join(" · ")}
+                </p>
+              </div>
+              <Button asChild variant="link" className="min-h-11 px-0">
+                <Link href={"/orders/" + order.id} aria-label={"View order " + order.order_number}>View order</Link>
+              </Button>
+            </li>
+          ))}
+        </ul> : <p className="rounded-md bg-muted/35 px-4 py-5 text-sm text-muted-foreground">No active orders</p>}
+      </section>
+
+          <Card>
+            <CardHeader>
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <CardTitle>Saved measurements</CardTitle>
+                </div>
+                <Dialog
+                  title="Add measurements"
+                  description="Create a named measurement record so it is easy to identify later."
+                  className="max-w-2xl"
+                  trigger={
+                    <ActionTrigger variant="outline">
+                      <Plus className="h-4 w-4" />
+                      Add measurements
+                    </ActionTrigger>
+                  }
+                >
+                  <CustomerMeasurementForm
+                    action={createCustomerMeasurementAction}
+                    customerId={customer.id}
+                    itemTypes={itemTypes}
+                    measurementFields={measurementFields}
+                  />
+                </Dialog>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {recentMeasurements.map((measurement) => {
+                const entries = getMeasurementEntries(
+                  measurement.measurement_data_json,
+                );
+                const itemType = measurement.item_type_id
+                  ? itemTypeById.get(measurement.item_type_id)
+                  : null;
+                const standards = measurement.item_type_id
+                  ? measurementFields
+                      .filter(
+                        (field) =>
+                          field.item_type_id === measurement.item_type_id,
+                      )
+                      .sort((a, b) => a.sort_order - b.sort_order)
+                  : [];
+                const displayEntries = formatMeasurementEntries({
+                  entries,
+                  standards,
+                });
+
+                return (
+                  <details key={measurement.id} className="group rounded-md border bg-muted/30 px-4">
+                    <summary className="flex min-h-12 cursor-pointer list-none flex-wrap items-center justify-between gap-3 py-3 text-sm [&::-webkit-details-marker]:hidden">
+                      <span className="min-w-0 break-words">
+                        <span className="font-semibold">{itemType?.name ?? "General measurement"}</span>
+                        <span className="mt-1 block text-muted-foreground">
+                          {[measurement.reference_name, measurement.is_default ? "Default" : null,
+                            "Updated " + formatDate(measurement.updated_at.slice(0, 10))].filter(Boolean).join(" · ")}
+                        </span>
+                        {displayEntries.length > 0 && <span className="block text-muted-foreground">
+                          {displayEntries.slice(0, 2).map(({ label, value, unit }) => [label, value, unit].filter(Boolean).join(" ")).join(" · ")}
+                        </span>}
+                      </span>
+                      <span className="font-medium underline underline-offset-4 group-open:hidden">View measurements</span>
+                      <span className="hidden font-medium group-open:inline">Hide measurements</span>
+                    </summary>
+                    <div className="border-t pb-4">
+                    {measurement.notes && <p className="mt-3 break-words text-sm">{measurement.notes}</p>}
+                    <div className="mt-3 flex flex-wrap gap-3 text-xs text-muted-foreground">
+                      <span>
+                        Created {formatDateTime(measurement.created_at)}
+                      </span>
+                      <span>
+                        Updated {formatDateTime(measurement.updated_at)}
+                      </span>
+                    </div>
+                    {entries.length ? (
+                      <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                        {displayEntries.map(({ key, label, unit, value }) => (
+                          <div
+                            key={key}
+                            className="rounded-md bg-muted px-3 py-2 text-sm"
+                          >
+                            <span className="font-medium">{label}</span>
+                            <span className="text-muted-foreground">
+                              : {value}
+                              {unit ? ` ${unit}` : ""}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="mt-4 text-sm text-muted-foreground">
+                        No key-value fields saved.
+                      </p>
+                    )}
+                    {measurement.photo_url ? (
+                      <p className="mt-3 truncate text-sm text-muted-foreground">
+                        Photo: {measurement.photo_url}
+                      </p>
+                    ) : null}
+                    <div className="mt-4 flex flex-wrap items-center gap-2">
+                      {!measurement.is_default ? (
+                        <form action={setDefaultCustomerMeasurementAction}>
+                          <input
+                            type="hidden"
+                            name="customerId"
+                            value={customer.id}
+                          />
+                          <input
+                            type="hidden"
+                            name="measurementId"
+                            value={measurement.id}
+                          />
+                          <Button type="submit" size="sm" variant="outline">
+                            Make default
+                          </Button>
+                        </form>
+                      ) : null}
+                      <form action={archiveCustomerMeasurementAction}>
+                        <input
+                          type="hidden"
+                          name="customerId"
+                          value={customer.id}
+                        />
+                        <input
+                          type="hidden"
+                          name="measurementId"
+                          value={measurement.id}
+                        />
+                        <Button type="submit" size="sm" variant="outline">
+                          Archive
+                        </Button>
+                      </form>
+                      <Dialog
+                        title="Edit measurement"
+                        description="Update this saved measurement record."
+                        className="max-w-2xl"
+                        trigger={
+                          <ActionTrigger variant="outline">
+                            <Pencil className="h-4 w-4" />
+                            Edit
+                          </ActionTrigger>
+                        }
+                      >
+                        <CustomerMeasurementForm
+                          action={updateCustomerMeasurementAction}
+                          customerId={customer.id}
+                          itemTypes={itemTypes}
+                          measurement={measurement}
+                          measurementFields={measurementFields}
+                        />
+                      </Dialog>
+                    </div>
+                    </div>
+                  </details>
+                );
+              })}
+              {!measurements.length ? (
+                <p className="text-sm text-muted-foreground">
+                  No measurements saved.
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+
+      {orderHistoryRows.length > 0 && <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Order history</summary>
+        <div className="space-y-4 pb-4">
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <MetricCard
           label="Total orders"
@@ -206,9 +401,145 @@ export default async function CustomerDetailPage({
           hint={`${summary.defaultMeasurements} defaults saved`}
         />
       </div>
+          <Card>
+            <CardHeader>
+              <CardTitle>Order history</CardTitle>
+              <CardDescription>
+                Commercial history and pending balance for this customer.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="p-0">
+              <div className="grid gap-3 border-y px-4 py-3 text-xs font-medium uppercase text-muted-foreground md:grid-cols-[1fr_0.9fr_0.8fr_0.8fr_0.8fr]">
+                <span>Order</span>
+                <span>Date</span>
+                <span>Status</span>
+                <span>Items</span>
+                <span>Pending</span>
+              </div>
+              <div className="divide-y">
+                {orderHistoryRows.map((row) => (
+                  <Dialog
+                    key={row.order.id}
+                    title={row.order.order_number}
+                    description="Customer order summary"
+                    placement="side"
+                    trigger={
+                      <span className="grid cursor-pointer gap-3 px-4 py-3 text-sm transition hover:bg-muted/50 md:grid-cols-[1fr_0.9fr_0.8fr_0.8fr_0.8fr] md:items-center">
+                        <span className="min-w-0">
+                          <span className="block truncate font-medium">
+                            {row.order.order_number}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {formatMoney(row.totalAmount)} booked
+                          </span>
+                        </span>
+                        <span className="text-muted-foreground">
+                          {formatDate(row.order.order_date)}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {formatStatus(row.order.order_status)}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {row.itemCount}
+                        </span>
+                        <span
+                          className={
+                            row.pendingAmount > 0
+                              ? "font-medium text-destructive"
+                              : "font-medium"
+                          }
+                        >
+                          {formatMoney(row.pendingAmount)}
+                        </span>
+                      </span>
+                    }
+                  >
+                    <div className="space-y-4">
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <MetricCard
+                          label="Order total"
+                          value={formatMoney(row.totalAmount)}
+                          hint={formatStatus(row.order.payment_status)}
+                        />
+                        <MetricCard
+                          label="Pending"
+                          value={formatMoney(row.pendingAmount)}
+                          hint={`${formatMoney(row.amountPaid)} paid`}
+                        />
+                        <MetricCard
+                          label="Items"
+                          value={row.itemCount}
+                          hint={formatStatus(row.order.order_status)}
+                        />
+                        <MetricCard
+                          label="Promised date"
+                          value={formatDate(row.order.promised_delivery_date)}
+                        />
+                      </div>
+                      <Card>
+                        <CardHeader>
+                          <CardTitle>Order details</CardTitle>
+                          <CardDescription>
+                            Summary from this customer profile.
+                          </CardDescription>
+                        </CardHeader>
+                        <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
+                          <div>
+                            <p className="text-xs font-medium text-muted-foreground">
+                              Order date
+                            </p>
+                            <p className="mt-1 font-medium">
+                              {formatDate(row.order.order_date)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs font-medium text-muted-foreground">
+                              Delivery type
+                            </p>
+                            <p className="mt-1 font-medium">
+                              {formatStatus(row.order.delivery_type)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs font-medium text-muted-foreground">
+                              Order status
+                            </p>
+                            <p className="mt-1 font-medium">
+                              {formatStatus(row.order.order_status)}
+                            </p>
+                          </div>
+                          <div>
+                            <p className="text-xs font-medium text-muted-foreground">
+                              Payment status
+                            </p>
+                            <p className="mt-1 font-medium">
+                              {formatStatus(row.order.payment_status)}
+                            </p>
+                          </div>
+                        </CardContent>
+                      </Card>
+                      <Button asChild>
+                        <Link href={`/orders/${row.order.id}`}>
+                          Open full order
+                        </Link>
+                      </Button>
+                    </div>
+                  </Dialog>
+                ))}
+                {!orderHistoryRows.length ? (
+                  <div className="px-4 py-6 text-sm text-muted-foreground">
+                    No orders for this customer yet.
+                  </div>
+                ) : null}
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      </details>}
 
-      <div className="grid gap-5 xl:grid-cols-[0.85fr_1.15fr]">
-        <div className="space-y-5">
+      <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Customer details, addresses and files</summary>
+        <div className="space-y-5 pb-4">
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -473,313 +804,7 @@ export default async function CustomerDetailPage({
             entityType="customer"
           />
         </div>
-
-        <div className="space-y-5">
-          <Card>
-            <CardHeader>
-              <CardTitle>Order history</CardTitle>
-              <CardDescription>
-                Commercial history and pending balance for this customer.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="p-0">
-              <div className="grid gap-3 border-y px-4 py-3 text-xs font-medium uppercase text-muted-foreground md:grid-cols-[1fr_0.9fr_0.8fr_0.8fr_0.8fr]">
-                <span>Order</span>
-                <span>Date</span>
-                <span>Status</span>
-                <span>Items</span>
-                <span>Pending</span>
-              </div>
-              <div className="divide-y">
-                {orderHistoryRows.map((row) => (
-                  <Dialog
-                    key={row.order.id}
-                    title={row.order.order_number}
-                    description="Customer order summary"
-                    placement="side"
-                    trigger={
-                      <span className="grid cursor-pointer gap-3 px-4 py-3 text-sm transition hover:bg-muted/50 md:grid-cols-[1fr_0.9fr_0.8fr_0.8fr_0.8fr] md:items-center">
-                        <span className="min-w-0">
-                          <span className="block truncate font-medium">
-                            {row.order.order_number}
-                          </span>
-                          <span className="text-xs text-muted-foreground">
-                            {formatMoney(row.totalAmount)} booked
-                          </span>
-                        </span>
-                        <span className="text-muted-foreground">
-                          {formatDate(row.order.order_date)}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {formatStatus(row.order.order_status)}
-                        </span>
-                        <span className="text-muted-foreground">
-                          {row.itemCount}
-                        </span>
-                        <span
-                          className={
-                            row.pendingAmount > 0
-                              ? "font-medium text-destructive"
-                              : "font-medium"
-                          }
-                        >
-                          {formatMoney(row.pendingAmount)}
-                        </span>
-                      </span>
-                    }
-                  >
-                    <div className="space-y-4">
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        <MetricCard
-                          label="Order total"
-                          value={formatMoney(row.totalAmount)}
-                          hint={formatStatus(row.order.payment_status)}
-                        />
-                        <MetricCard
-                          label="Pending"
-                          value={formatMoney(row.pendingAmount)}
-                          hint={`${formatMoney(row.amountPaid)} paid`}
-                        />
-                        <MetricCard
-                          label="Items"
-                          value={row.itemCount}
-                          hint={formatStatus(row.order.order_status)}
-                        />
-                        <MetricCard
-                          label="Promised date"
-                          value={formatDate(row.order.promised_delivery_date)}
-                        />
-                      </div>
-                      <Card>
-                        <CardHeader>
-                          <CardTitle>Order details</CardTitle>
-                          <CardDescription>
-                            Summary from this customer profile.
-                          </CardDescription>
-                        </CardHeader>
-                        <CardContent className="grid gap-3 text-sm sm:grid-cols-2">
-                          <div>
-                            <p className="text-xs font-medium text-muted-foreground">
-                              Order date
-                            </p>
-                            <p className="mt-1 font-medium">
-                              {formatDate(row.order.order_date)}
-                            </p>
-                          </div>
-                          <div>
-                            <p className="text-xs font-medium text-muted-foreground">
-                              Delivery type
-                            </p>
-                            <p className="mt-1 font-medium">
-                              {formatStatus(row.order.delivery_type)}
-                            </p>
-                          </div>
-                          <div>
-                            <p className="text-xs font-medium text-muted-foreground">
-                              Order status
-                            </p>
-                            <p className="mt-1 font-medium">
-                              {formatStatus(row.order.order_status)}
-                            </p>
-                          </div>
-                          <div>
-                            <p className="text-xs font-medium text-muted-foreground">
-                              Payment status
-                            </p>
-                            <p className="mt-1 font-medium">
-                              {formatStatus(row.order.payment_status)}
-                            </p>
-                          </div>
-                        </CardContent>
-                      </Card>
-                      <Button asChild>
-                        <Link href={`/orders/${row.order.id}`}>
-                          Open full order
-                        </Link>
-                      </Button>
-                    </div>
-                  </Dialog>
-                ))}
-                {!orderHistoryRows.length ? (
-                  <div className="px-4 py-6 text-sm text-muted-foreground">
-                    No orders for this customer yet.
-                  </div>
-                ) : null}
-              </div>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <CardTitle>Measurements</CardTitle>
-                  <CardDescription>
-                    Multiple records are allowed. Keep one default per garment
-                    type when useful.
-                  </CardDescription>
-                </div>
-                <Dialog
-                  title="Add measurement"
-                  description="Create a named measurement record so it is easy to identify later."
-                  className="max-w-2xl"
-                  trigger={
-                    <ActionTrigger>
-                      <Plus className="h-4 w-4" />
-                      Add measurement
-                    </ActionTrigger>
-                  }
-                >
-                  <CustomerMeasurementForm
-                    action={createCustomerMeasurementAction}
-                    customerId={customer.id}
-                    itemTypes={itemTypes}
-                    measurementFields={measurementFields}
-                  />
-                </Dialog>
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {measurements.map((measurement) => {
-                const entries = getMeasurementEntries(
-                  measurement.measurement_data_json,
-                );
-                const itemType = measurement.item_type_id
-                  ? itemTypeById.get(measurement.item_type_id)
-                  : null;
-                const standards = measurement.item_type_id
-                  ? measurementFields
-                      .filter(
-                        (field) =>
-                          field.item_type_id === measurement.item_type_id,
-                      )
-                      .sort((a, b) => a.sort_order - b.sort_order)
-                  : [];
-                const displayEntries = formatMeasurementEntries({
-                  entries,
-                  standards,
-                });
-
-                return (
-                  <div key={measurement.id} className="rounded-md border p-4">
-                    <div className="flex flex-col justify-between gap-2 md:flex-row md:items-start">
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">
-                          {measurement.reference_name ??
-                            itemType?.name ??
-                            "General measurement"}
-                        </p>
-                        <p className="text-xs text-muted-foreground">
-                          {itemType?.name ?? "General measurement"}
-                        </p>
-                        <p className="text-sm text-muted-foreground">
-                          {measurement.notes ?? "No notes"}
-                        </p>
-                      </div>
-                      {measurement.is_default ? (
-                        <span className="rounded-full bg-neutral-950 px-2 py-1 text-xs text-white">
-                          default
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className="mt-3 flex flex-wrap gap-3 text-xs text-muted-foreground">
-                      <span>
-                        Created {formatDateTime(measurement.created_at)}
-                      </span>
-                      <span>
-                        Updated {formatDateTime(measurement.updated_at)}
-                      </span>
-                    </div>
-                    {entries.length ? (
-                      <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                        {displayEntries.map(({ key, label, unit, value }) => (
-                          <div
-                            key={key}
-                            className="rounded-md bg-muted px-3 py-2 text-sm"
-                          >
-                            <span className="font-medium">{label}</span>
-                            <span className="text-muted-foreground">
-                              : {value}
-                              {unit ? ` ${unit}` : ""}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <p className="mt-4 text-sm text-muted-foreground">
-                        No key-value fields saved.
-                      </p>
-                    )}
-                    {measurement.photo_url ? (
-                      <p className="mt-3 truncate text-sm text-muted-foreground">
-                        Photo: {measurement.photo_url}
-                      </p>
-                    ) : null}
-                    <div className="mt-4 flex flex-wrap items-center gap-2">
-                      {!measurement.is_default ? (
-                        <form action={setDefaultCustomerMeasurementAction}>
-                          <input
-                            type="hidden"
-                            name="customerId"
-                            value={customer.id}
-                          />
-                          <input
-                            type="hidden"
-                            name="measurementId"
-                            value={measurement.id}
-                          />
-                          <Button type="submit" size="sm" variant="outline">
-                            Make default
-                          </Button>
-                        </form>
-                      ) : null}
-                      <form action={archiveCustomerMeasurementAction}>
-                        <input
-                          type="hidden"
-                          name="customerId"
-                          value={customer.id}
-                        />
-                        <input
-                          type="hidden"
-                          name="measurementId"
-                          value={measurement.id}
-                        />
-                        <Button type="submit" size="sm" variant="outline">
-                          Archive
-                        </Button>
-                      </form>
-                      <Dialog
-                        title="Edit measurement"
-                        description="Update this saved measurement record."
-                        className="max-w-2xl"
-                        trigger={
-                          <ActionTrigger variant="outline">
-                            <Pencil className="h-4 w-4" />
-                            Edit
-                          </ActionTrigger>
-                        }
-                      >
-                        <CustomerMeasurementForm
-                          action={updateCustomerMeasurementAction}
-                          customerId={customer.id}
-                          itemTypes={itemTypes}
-                          measurement={measurement}
-                          measurementFields={measurementFields}
-                        />
-                      </Dialog>
-                    </div>
-                  </div>
-                );
-              })}
-              {!measurements.length ? (
-                <p className="text-sm text-muted-foreground">
-                  No measurements yet.
-                </p>
-              ) : null}
-            </CardContent>
-          </Card>
-        </div>
-      </div>
+      </details>
     </div>
   );
 }

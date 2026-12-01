@@ -91,6 +91,7 @@ export function StageContributionEditor({
   mode,
   stage,
   stageName,
+  primary = false,
   allowedWorkgroupIds,
   workerWorkgroups,
   workers,
@@ -105,6 +106,7 @@ export function StageContributionEditor({
   mode: StageEffortTrackingMode;
   stage: ItemStageInstance;
   stageName: string;
+  primary?: boolean;
   allowedWorkgroupIds: string[];
   workerWorkgroups: WorkerWorkgroup[];
   workers: Worker[];
@@ -170,6 +172,7 @@ export function StageContributionEditor({
   const canOpen = stage.status === "ready_to_start" || stage.status === "in_progress"
     || (stage.status === "completed" && stage.effort_tracking_mode_snapshot !== null && canCorrectCompleted);
   const verb = stage.status === "ready_to_start" ? "Start stage" : stage.status === "in_progress" ? "Edit work" : "Correct contributions";
+  const primaryLabel = (stage.status === "ready_to_start" ? "Start " : "Complete ") + stageName;
   const submitLabel = stage.status === "ready_to_start" ? "Start stage" : stage.status === "completed" ? "Save correction" : "Save contributions";
   const assignmentJson = JSON.stringify(rows.map((row) => ({
     worker_id: row.workerId,
@@ -231,7 +234,7 @@ export function StageContributionEditor({
 
   return (
     <div>
-      {summary}
+      {!primary && summary}
       {canOpen ? (
         <Dialog
           className="max-w-6xl"
@@ -240,8 +243,8 @@ export function StageContributionEditor({
           open={open}
           placement="side"
           preventClose={pending}
-          title={`${verb}: ${stageName}`}
-          trigger={<span className={buttonVariants({ size: "sm", variant: stage.status === "ready_to_start" ? "default" : "outline" })}>{verb}</span>}
+          title={primary ? primaryLabel : `${verb}: ${stageName}`}
+          trigger={<span className={buttonVariants({ size: primary ? "default" : "sm", variant: primary || stage.status === "ready_to_start" ? "default" : "outline", className: primary ? "min-h-11 w-full sm:w-auto" : undefined })}>{primary ? primaryLabel : verb}</span>}
         >
           {({ close }) => (
             <form action={formAction} className="space-y-5" data-unsaved-guard="true">
@@ -249,6 +252,7 @@ export function StageContributionEditor({
               <input name="idempotencyKey" type="hidden" value={idempotencyKey} />
               <input name="assignments" type="hidden" value={assignmentJson} />
               <input name="expectedRevision" type="hidden" value={stage.contribution_revision} />
+              {primary && summary}
 
               <div className={`grid gap-3 ${mode === "hybrid" ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}>
                 <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Item quantity</p><p className="mt-1 font-semibold">{itemQuantity}</p></div>
@@ -355,9 +359,9 @@ export function StageContributionEditor({
 
               <div className="sticky bottom-0 flex flex-col-reverse gap-2 border-t bg-background py-3 sm:flex-row sm:justify-end">
                 <Button disabled={pending} onClick={close} type="button" variant="outline">Close</Button>
-                <Button disabled={pending || !idempotencyKey} name="operation" pendingLabel={stage.status === "ready_to_start" ? "Starting stage..." : "Saving contributions..."} type="submit" value={stage.status === "ready_to_start" ? "start" : "replace"}>{submitLabel}</Button>
+                <Button disabled={pending || !idempotencyKey} name="operation" pendingLabel={stage.status === "ready_to_start" ? "Starting stage..." : "Saving contributions..."} type="submit" value={stage.status === "ready_to_start" ? "start" : "replace"} variant={primary && stage.status === "in_progress" ? "outline" : "default"}>{submitLabel}</Button>
                 {stage.status === "in_progress" ? (
-                  <Button disabled={pending || !idempotencyKey} name="operation" pendingLabel="Completing stage..." type="submit" value="complete" variant="secondary">Complete stage</Button>
+                  <Button disabled={pending || !idempotencyKey} name="operation" pendingLabel="Completing stage..." type="submit" value="complete" variant={primary ? "default" : "secondary"}>Complete stage</Button>
                 ) : null}
               </div>
             </form>

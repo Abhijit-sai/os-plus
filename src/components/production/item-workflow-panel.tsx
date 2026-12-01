@@ -214,6 +214,7 @@ export function ItemWorkflowPanel({
   workLogs,
   contributionRules,
   contributionCorrections,
+  canManageProduction,
   canCorrectCompletedContributions,
   canViewContributionAmounts,
   history,
@@ -237,6 +238,7 @@ export function ItemWorkflowPanel({
   workLogs: ItemStageWorkLog[];
   contributionRules: ItemTypeStageContributionRule[];
   contributionCorrections: Array<Pick<ItemStageContributionCorrection, "created_at" | "id" | "order_item_id" | "reason" | "stage_instance_id">>;
+  canManageProduction: boolean;
   canCorrectCompletedContributions: boolean;
   canViewContributionAmounts: boolean;
   history: ItemHistory[];
@@ -259,7 +261,8 @@ export function ItemWorkflowPanel({
     workerWorkgroupIdsByWorkerId.set(mapping.worker_id, existing);
   });
 
-  const activeStage = stageInstances.find((stage) => ["ready_to_start", "in_progress", "paused", "blocked"].includes(stage.status));
+  const openStages = stageInstances.filter((stage) => ["ready_to_start", "in_progress", "paused", "blocked"].includes(stage.status));
+  const activeStage = openStages.find((stage) => stage.id === workflowInstance?.current_stage_instance_id) ?? openStages[0];
   const completedStageCount = stageInstances.filter((stage) => stage.status === "completed").length;
   const progress = stageInstances.length ? Math.round((completedStageCount / stageInstances.length) * 100) : 0;
   const hasStartedWork =
@@ -270,6 +273,58 @@ export function ItemWorkflowPanel({
   const isShopify = order?.source === "shopify";
   const referenceOrderId = order?.reference_order_id?.trim();
   const productionHeld = isShopify && shopifySummary?.held !== false;
+
+  const blocked = activeStage?.status === "blocked" || item.item_status === "blocked";
+  const blockerNote = activeStage?.status === "blocked" ? activeStage.notes?.trim() : null;
+  const reviewFit = Boolean(!productionHeld && blockerNote && /\b(measurements?|sizing|fit)\b/i.test(blockerNote));
+  const fitId = "fit-" + item.id;
+  const activeStageName = activeStage ? stageById.get(activeStage.stage_master_id)?.name ?? "Stage" : null;
+  const workStatus = activeStage?.status ?? item.item_status;
+  const dueDate = item.expected_completion_date
+    ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(item.expected_completion_date))
+    : "Not set";
+
+  function stageEditor(stageInstance: ItemStageInstance, primary = false) {
+    if (!canManageProduction || productionHeld || !["ready_to_start", "in_progress", "completed"].includes(stageInstance.status) ||
+      (stageInstance.status !== "ready_to_start" && stageInstance.effort_tracking_mode_snapshot === null)) return null;
+
+    const stage = stageById.get(stageInstance.stage_master_id);
+    const stageLogs = workLogs.filter((log) => log.stage_instance_id === stageInstance.id);
+    const allowedWorkgroupIds = stageWorkgroups.filter((mapping) => mapping.stage_master_id === stageInstance.stage_master_id).map((mapping) => mapping.workgroup_id);
+    const hasEligibleWorker = workers.some((worker) => allowedWorkgroupIds.some((id) => workerWorkgroupIdsByWorkerId.get(worker.id)?.has(id)));
+    if (!allowedWorkgroupIds.length || (!hasEligibleWorker && !stageLogs.length)) {
+      if (stageInstance.status === "completed") return null;
+      const groups = allowedWorkgroupIds.map((id) => workgroupById.get(id)?.name).filter(Boolean).join(", ");
+      return <p className="text-sm text-muted-foreground">{allowedWorkgroupIds.length
+        ? "No active workers are mapped to this stage’s workgroups" + (groups ? ": " + groups : ".")
+        : "No workgroup is configured for this stage."}</p>;
+    }
+
+    return <StageContributionEditor
+      allowedWorkgroupIds={allowedWorkgroupIds}
+      canCorrectCompleted={canCorrectCompletedContributions}
+      canViewContributionAmounts={canViewContributionAmounts}
+      configuredRule={canViewContributionAmounts ? contributionRuleByStageId.get(stageInstance.stage_master_id) ?? null : null}
+      itemFinalValue={canViewContributionAmounts ? item.final_price : 0}
+      itemQuantity={item.quantity}
+      logs={canViewContributionAmounts ? stageLogs : stageLogs.map((log) => ({ ...log, calculated_contribution_amount: 0 }))}
+      mode={stageInstance.status === "ready_to_start" ? stage?.effort_tracking_mode ?? "none" : stageInstance.effort_tracking_mode_snapshot ?? "none"}
+      primary={primary}
+      stage={canViewContributionAmounts ? stageInstance : {
+        ...stageInstance,
+        contribution_allocation_basis_snapshot: null,
+        contribution_item_value_snapshot: null,
+        contribution_method_snapshot: null,
+        contribution_pool_snapshot: null,
+        contribution_rate_snapshot: null,
+        contribution_rule_id_snapshot: null,
+      }}
+      stageName={stage?.name ?? "stage"}
+      workerWorkgroups={workerWorkgroups}
+      workers={workers}
+      workgroups={workgroups}
+    />;
+  }
 
   return (
     <div className="space-y-5">
@@ -285,7 +340,7 @@ export function ItemWorkflowPanel({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {!isShopify && workflows.length > 1 ? (
+          {canManageProduction && !isShopify && workflows.length > 1 ? (
             <ChangeWorkflowDialog orderItemId={item.id} currentWorkflowId={item.workflow_id} workflows={workflows} hasStartedWork={hasStartedWork} />
           ) : null}
           {variant === "pane" ? (
@@ -303,7 +358,7 @@ export function ItemWorkflowPanel({
         <p className="font-medium">Production held · owner review required</p>
         <p className="mt-1 text-muted-foreground">Shopify has new or incomplete source information. Assignments and history remain visible; work cannot start or complete until reviewed.</p>
       </div> : null}
-      {!isShopify && !workflowInstance ? (
+      {canManageProduction && !isShopify && !workflowInstance ? (
         <Card>
           <CardHeader>
             <CardTitle>Initialize workflow</CardTitle>
@@ -318,27 +373,28 @@ export function ItemWorkflowPanel({
         </Card>
       ) : null}
 
-      <div className="grid gap-3 md:grid-cols-3">
-        <div className="rounded-md border p-3">
-          <p className="text-xs text-muted-foreground">Item status</p>
-          <div className="mt-2"><StatusBadge value={item.item_status} /></div>
+      <section aria-label="Current work" className="space-y-4 border-y py-4">
+        <dl className="grid grid-cols-2 gap-3 text-sm">
+          <div><dt className="text-muted-foreground">Current stage</dt><dd className="mt-1 break-words font-semibold">{activeStageName ?? "None"}</dd></div>
+          <div><dt className="text-muted-foreground">Due</dt><dd className="mt-1 font-semibold">{dueDate}</dd></div>
+        </dl>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          {productionHeld ? <span className="font-semibold">On hold</span>
+            : blocked ? <span className="font-semibold text-amber-800 dark:text-amber-300">Blocked</span>
+              : <StatusBadge value={workStatus} />}
+          <p className="text-muted-foreground">{completedStageCount}/{stageInstances.length} stages · {progress}%</p>
         </div>
-        <div className="rounded-md border p-3">
-          <p className="text-xs text-muted-foreground">Active stage</p>
-          <p className="mt-2 text-sm font-medium">{activeStage ? stageById.get(activeStage.stage_master_id)?.name ?? "Unknown stage" : "None"}</p>
-        </div>
-        <div className="rounded-md border p-3">
-          <p className="text-xs text-muted-foreground">Progress</p>
-          <p className="mt-2 text-sm font-medium">{completedStageCount}/{stageInstances.length} stages · {progress}%</p>
-        </div>
-      </div>
+        {blocked && !productionHeld && <p className="break-words text-sm">{blockerNote || "No blocker reason has been recorded."}</p>}
+        {!blocked && !productionHeld && activeStage?.status === "in_progress" && activeStage.started_at && (
+          <p className="text-sm text-muted-foreground">Started {formatDateTime(activeStage.started_at)}</p>
+        )}
+        {reviewFit && <Button asChild variant="outline" className="min-h-11 w-full sm:w-auto"><a href={"#" + fitId}>Review measurements</a></Button>}
+        {!blocked && activeStage && stageEditor(activeStage, true)}
+      </section>
 
-      <Card>
-        <CardHeader>
-          <CardTitle>Measurement reference</CardTitle>
-          <CardDescription>Saved customer measurements attached to this production item.</CardDescription>
-        </CardHeader>
-        <CardContent>
+      <details id={fitId} open={reviewFit || undefined} className="scroll-mt-24 border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Measurement reference</summary>
+        <div className="pb-4">
           {linkedMeasurement ? (
             <div className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -367,26 +423,11 @@ export function ItemWorkflowPanel({
           ) : (
             <p className="text-sm text-muted-foreground">No measurements available for this item.</p>
           )}
-        </CardContent>
-      </Card>
+        </div>
+      </details>
 
-      <div className="space-y-4">
-        <input id={`workflow-tab-${item.id}`} name={`workflow-tabs-${item.id}`} type="radio" className="peer/workflow sr-only" defaultChecked />
-        <input id={`history-tab-${item.id}`} name={`workflow-tabs-${item.id}`} type="radio" className="peer/history sr-only" />
-        <label
-          htmlFor={`workflow-tab-${item.id}`}
-          className="inline-flex cursor-pointer rounded-l-md border border-r-0 bg-muted/30 px-3 py-1.5 text-sm text-muted-foreground peer-checked/workflow:bg-foreground peer-checked/workflow:text-background"
-        >
-          Workflow
-        </label>
-        <label
-          htmlFor={`history-tab-${item.id}`}
-          className="inline-flex cursor-pointer rounded-r-md border bg-muted/30 px-3 py-1.5 text-sm text-muted-foreground peer-checked/history:bg-foreground peer-checked/history:text-background"
-        >
-          History
-        </label>
-
-        <div className="hidden peer-checked/workflow:block">
+      <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">View all stages</summary>
         <Card>
           <CardHeader>
             <CardTitle>Workflow Stages</CardTitle>
@@ -394,19 +435,10 @@ export function ItemWorkflowPanel({
           </CardHeader>
           <CardContent className="space-y-3">
             {stageInstances.map((stageInstance) => {
-               const stage = stageById.get(stageInstance.stage_master_id);
-               const activeLog = activeLogsByStageId.get(stageInstance.id);
-               const stageLogs = workLogs.filter((log) => log.stage_instance_id === stageInstance.id);
-               const effortMode = stageInstance.status === "ready_to_start"
-                 ? stage?.effort_tracking_mode ?? "none"
-                 : stageInstance.effort_tracking_mode_snapshot ?? "none";
-              const allowedWorkgroupIds = stageWorkgroups.filter((mapping) => mapping.stage_master_id === stageInstance.stage_master_id).map((mapping) => mapping.workgroup_id);
-              const allowedWorkgroupIdSet = new Set(allowedWorkgroupIds);
-              const eligibleWorkers = workers.filter((worker) => {
-                const workerWorkgroupIds = workerWorkgroupIdsByWorkerId.get(worker.id);
-                return workerWorkgroupIds ? Array.from(workerWorkgroupIds).some((workgroupId) => allowedWorkgroupIdSet.has(workgroupId)) : false;
-              });
-              const allowedWorkgroupNames = allowedWorkgroupIds.map((workgroupId) => workgroupById.get(workgroupId)?.name).filter(Boolean).join(", ");
+              const stage = stageById.get(stageInstance.stage_master_id);
+              const activeLog = activeLogsByStageId.get(stageInstance.id);
+              const stageWorkgroupIds = stageWorkgroups.filter((mapping) => mapping.stage_master_id === stageInstance.stage_master_id).map((mapping) => mapping.workgroup_id);
+              const eligibleWorkers = workers.filter((worker) => stageWorkgroupIds.some((id) => workerWorkgroupIdsByWorkerId.get(worker.id)?.has(id)));
 
               return (
                 <div key={stageInstance.id} className="rounded-md border p-3">
@@ -425,7 +457,7 @@ export function ItemWorkflowPanel({
                           </p>
                         </div>
                         <div className="flex items-start gap-2">
-                          {!isShopify && stageInstance.effort_tracking_mode_snapshot === null && stageInstance.status !== "ready_to_start" ? (
+                          {canManageProduction && !isShopify && stageInstance.effort_tracking_mode_snapshot === null && stageInstance.status !== "ready_to_start" ? (
                             <CorrectStageDialog
                               stageInstance={stageInstance}
                               stageName={stage?.name ?? "stage"}
@@ -435,40 +467,7 @@ export function ItemWorkflowPanel({
                           ) : null}
                         </div>
                       </div>
-                      {!productionHeld && (["ready_to_start", "in_progress", "completed"].includes(stageInstance.status)
-                        && (stageInstance.status === "ready_to_start" || stageInstance.effort_tracking_mode_snapshot !== null)) ? (
-                        allowedWorkgroupIds.length && (eligibleWorkers.length || stageLogs.length) ? (
-                          <StageContributionEditor
-                            allowedWorkgroupIds={allowedWorkgroupIds}
-                            canCorrectCompleted={canCorrectCompletedContributions}
-                            canViewContributionAmounts={canViewContributionAmounts}
-                            configuredRule={canViewContributionAmounts ? contributionRuleByStageId.get(stageInstance.stage_master_id) ?? null : null}
-                            itemFinalValue={canViewContributionAmounts ? item.final_price : 0}
-                            itemQuantity={item.quantity}
-                            logs={canViewContributionAmounts ? stageLogs : stageLogs.map((log) => ({ ...log, calculated_contribution_amount: 0 }))}
-                            mode={effortMode}
-                            stage={canViewContributionAmounts ? stageInstance : {
-                              ...stageInstance,
-                              contribution_allocation_basis_snapshot: null,
-                              contribution_item_value_snapshot: null,
-                              contribution_method_snapshot: null,
-                              contribution_pool_snapshot: null,
-                              contribution_rate_snapshot: null,
-                              contribution_rule_id_snapshot: null,
-                            }}
-                            stageName={stage?.name ?? "Unknown stage"}
-                            workerWorkgroups={workerWorkgroups}
-                            workers={workers}
-                            workgroups={workgroups}
-                          />
-                        ) : stageInstance.status !== "completed" ? (
-                          <div className="rounded-md border p-3 text-sm text-muted-foreground">
-                            {allowedWorkgroupIds.length
-                              ? `No active workers are mapped to this stage's allowed workgroups: ${allowedWorkgroupNames}.`
-                              : "No allowed workgroups are configured for this stage."}
-                          </div>
-                        ) : null
-                      ) : null}
+                      {stageInstance.id !== activeStage?.id && stageEditor(stageInstance)}
                       {workflowStageById.get(stageInstance.workflow_stage_id)?.allows_multiple_workers === false ? <p className="text-xs text-muted-foreground">This workflow stage currently allows one worker only.</p> : null}
                     </div>
                   </div>
@@ -478,9 +477,10 @@ export function ItemWorkflowPanel({
             {!stageInstances.length ? <p className="text-sm text-muted-foreground">No stage instances yet.</p> : null}
           </CardContent>
         </Card>
-        </div>
+      </details>
 
-        <div className="hidden peer-checked/history:block">
+      <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">View history</summary>
         <Card>
           <CardHeader>
             <CardTitle>Recent History</CardTitle>
@@ -503,8 +503,7 @@ export function ItemWorkflowPanel({
              ) : null}
           </CardContent>
         </Card>
-        </div>
-      </div>
+      </details>
     </div>
   );
 }

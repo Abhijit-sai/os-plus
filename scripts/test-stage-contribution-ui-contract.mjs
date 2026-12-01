@@ -53,7 +53,7 @@ assert.match(queries, /select\("id, tenant_id, order_item_id, event_type, notes,
 assert.match(orderQueries, /const canViewContributionAmounts = context\.membership\.role === "owner_admin"/);
 assert.match(orderQueries, /contributionRulesPromise = canViewContributionAmounts/, "manager order detail must not query contribution rules");
 assert.match(orderQueries, /itemHistoryPromise = canViewContributionAmounts[\s\S]*?select\("id, tenant_id, order_item_id, event_type, notes, created_by, created_at"\)/, "manager order history queries must omit monetary JSON payloads");
-assert.match(panel, /stageInstance\.status === "ready_to_start" \|\| stageInstance\.effort_tracking_mode_snapshot !== null/, "legacy completed stages must not expose contribution backfill");
+assert.match(panel, /\(stageInstance\.status !== "ready_to_start" && stageInstance\.effort_tracking_mode_snapshot === null\)\) return null/, "legacy completed stages must not expose contribution backfill");
 assert.doesNotMatch(panel, /startStageAction|completeStageAction/, "the public workflow UI must not use legacy non-atomic stage actions");
 assert.match(queries, /item_stage_contribution_corrections/, "workflow detail must load correction audit records");
 assert.match(settingsPage, /Contribution rules/, "item types must expose contribution configuration");

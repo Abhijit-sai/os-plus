@@ -30,7 +30,7 @@ function todayIsoDate() {
 
 function PaymentDialogButton({ children }: { children: React.ReactNode }) {
   return (
-    <span className="inline-flex h-9 items-center justify-center rounded-[10px] bg-primary px-3 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
+    <span className="inline-flex min-h-11 w-full items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90">
       {children}
     </span>
   );
@@ -77,9 +77,9 @@ export function AddPaymentDialog({
 
   return (
     <Dialog
-      title="Add payment"
+      title="Record payment"
       description={`Outstanding amount: ₹${formatMoney(outstandingAmount)}`}
-      trigger={<PaymentDialogButton>Add payment</PaymentDialogButton>}
+      trigger={<PaymentDialogButton>Record payment</PaymentDialogButton>}
       open={open}
       onOpenChange={handleOpenChange}
     >
@@ -91,7 +91,7 @@ export function AddPaymentDialog({
           </div>
         ) : null}
         <div className="grid gap-2">
-          <Label htmlFor={`paymentAmount-${orderId}`}>Amount</Label>
+          <Label htmlFor={`paymentAmount-${orderId}`}>Amount received</Label>
           <Input
             id={`paymentAmount-${orderId}`}
             name="amount"

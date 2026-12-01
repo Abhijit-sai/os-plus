@@ -6,6 +6,7 @@ import React from "react";
 import * as jsx from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+import { hasPermission } from "../src/lib/permissions/roles.ts";
 
 function load(path, imports) {
   const code = ts.transpileModule(readFileSync(new URL(path, import.meta.url), "utf8"), {
@@ -24,6 +25,7 @@ function load(path, imports) {
 
 const children = ({ children }) => children;
 const imports = {
+  "@/lib/permissions/roles": { hasPermission },
   "next/link": { __esModule: true, default: ({ children, ...props }) => React.createElement("a", props, children) },
   "lucide-react": { Route: () => null, Search: () => null, Plus: () => null, ArrowUpRight: () => null },
   "@/components/ui/card": Object.fromEntries(["Card", "CardContent", "CardDescription", "CardHeader", "CardTitle"].map(name => [name, children])),

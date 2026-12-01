@@ -1,0 +1,81 @@
+// Fictional data for the production, order detail, and customer profile preview routes.
+const timestamp = "2026-12-01T05:12:00.000Z";
+const context = { tenant: { id: "preview-tenant", name: "Fictional studio" }, membership: { role: "manager" as const } };
+const buyer = { id: "returning", name: "Mira Shah", phone: null, email: null, notes: null, created_at: timestamp, updated_at: timestamp };
+const order = { id: "local-order", order_number: "ORD-000141", reference_order_id: "PH-141", customer_id: buyer.id,
+  source: "walk_in", order_status: "in_progress", payment_status: "partially_paid", order_date: "2026-12-01",
+  promised_delivery_date: "2026-12-04", delivery_type: "store_pickup", delivery_address: null, notes: "Fictional order.",
+  tracking_token: "fictional-tracking", subtotal: 4800, total_amount: 4800, amount_paid: 2000, discount_amount: 0,
+  gst_treatment: "not_applicable", gst_rate: 0, taxable_amount: 0, gst_amount: 0 };
+const imported = { ...order, id: "shopify-order", order_number: "ORD-000142", reference_order_id: "PT-2418",
+  source: "shopify", payment_status: "paid", delivery_type: null, total_amount: 3600, amount_paid: 0 };
+const line = { id: "shirt", name: "Linen shirt", order_id: order.id, item_status: "in_progress", item_type_id: "shirt",
+  workflow_id: "stages", quantity: 1, final_price: 4800, expected_completion_date: "2026-12-04", created_at: timestamp,
+  description: "Contrast stitching", notes: null, customer_status_id: null, delivery_type_override: null,
+  customer_measurement_id: null, standard_size_id: null };
+const pants = { ...line, id: "ready", name: "Wide-leg trousers", order_id: imported.id, description: "Hem to 38 inches" };
+const workflow = { id: "stages", name: "Garment production", is_active: true };
+const stage = { id: "cutting", name: "Cutting", effort_tracking_mode: "none" };
+const worker = { id: "worker", name: "Fictional Cutter" };
+const workgroup = { id: "workgroup", name: "Cutters" };
+const itemType = { id: "shirt", name: "Shirt", is_active: true };
+const measurement = { id: "fit", customer_id: buyer.id, item_type_id: itemType.id, reference_name: "Standard fit",
+  is_default: true, created_at: timestamp, updated_at: timestamp, measurement_data_json: { Chest: "38 in", Sleeve: "23 in" }, notes: "Fictional fit record." };
+const historyRow = { order, itemCount: 1, amountPaid: 2000, pendingAmount: 2800, totalAmount: 4800 };
+const paymentAmount = { total: "3600.00", received: "3600.00", refunded: "0.00", net: "3600.00", outstanding: "0.00" };
+const sourcePayment = { availability: "available", currency: "INR", presentmentCurrency: "INR", status: "PAID", statusLabel: "Paid",
+  amounts: paymentAmount, presentmentAmounts: paymentAmount, observedAt: timestamp, sourceUpdatedAt: timestamp,
+  validation: "source_consistent", reasons: [], productionHeld: false };
+
+export async function getProductionItemPageData(itemId: string) {
+  const status = itemId === "blocked" ? "blocked" : itemId === "running" ? "in_progress" : "ready_to_start";
+  const instance = { id: "instance", order_item_id: itemId, current_stage_instance_id: "stage-row", status: "in_progress" };
+  const stageInstance = { id: "stage-row", stage_master_id: stage.id, order_item_id: itemId, workflow_stage_id: "template",
+    status, sequence_number: 1, contribution_revision: 1, started_at: itemId === "running" ? timestamp : null, completed_at: null,
+    notes: itemId === "blocked" ? "Measurements are missing" : null, effort_tracking_mode_snapshot: status === "ready_to_start" ? null : "none" };
+  return { context: itemId === "readonly" ? { ...context, membership: { role: "viewer" } } : context,
+    order: imported, item: { ...pants, id: itemId, item_status: status }, workflow, workflows: [workflow], itemType,
+    workflowInstance: instance, stageInstances: [stageInstance], stages: [stage], workflowStages: [],
+    workers: [worker], workgroups: [workgroup], workerWorkgroups: [{ worker_id: worker.id, workgroup_id: workgroup.id }],
+    stageWorkgroups: [{ stage_master_id: stage.id, workgroup_id: workgroup.id }], workLogs: [], history: [],
+    contributionRules: [], contributionCorrections: [], canCorrectCompletedContributions: false, canViewContributionAmounts: false,
+    linkedMeasurement: null, shopifySummary: { held: itemId === "held" } };
+}
+
+export async function getProductionPageData() {
+  const item = await getProductionItemPageData("ready");
+  return { context, items: [item.item, line], orders: [imported, order], customers: [buyer], itemTypes: [itemType],
+    workflows: [workflow], workflowStages: [], workflowInstances: [item.workflowInstance], stageInstances: item.stageInstances,
+    stages: [stage], workLogs: [], workers: [], shopifySummaries: [] };
+}
+
+export async function getOrderDetailPageData(orderId: string) {
+  const isShopify = orderId.endsWith("order") && orderId !== "local-order" && orderId !== "paid-order";
+  const sale = orderId === "paid-order" ? { ...order, amount_paid: order.total_amount, payment_status: "paid" } : isShopify ? imported : order;
+  return { context, order: sale, customer: buyer, items: [isShopify ? pants : line], payments: [], itemTypes: [itemType],
+    workflows: [workflow], paymentModes: [], workflowInstances: [], workflowStages: [], stageInstances: [], stageMasters: [stage],
+    workLogs: [], workers: [], workerWorkgroups: [], stageWorkgroups: [], workgroups: [], contributionRules: [],
+    contributionCorrections: [], itemHistory: [], customerStatuses: [], customerOrders: [], customerOrderItems: [],
+    customerMeasurements: [], measurementFields: [], orderItemAttachments: [], orderMessages: [], standardSizes: [],
+    shopifySummary: isShopify ? { held: orderId === "held-order" } : null,
+    shopifyPayment: isShopify ? { ...sourcePayment, productionHeld: orderId === "held-order" } : null };
+}
+
+export async function getCustomerDetailPageData(customerId: string) {
+  const returning = customerId === "returning";
+  return { context, customer: returning ? buyer : { ...buyer, id: "new", name: "Nila Rao" }, customerAddresses: [], customerAttachments: [],
+    itemTypes: [itemType], measurementFields: [], measurements: returning ? [measurement] : [],
+    orderHistoryRows: returning ? [historyRow] : [], activeOrderRows: returning ? [historyRow] : [], orderItems: returning ? [line] : [],
+    summary: { totalOrders: 1, activeOrders: 1, totalBooked: 4800, pendingAmount: 2800, totalPaid: 2000, measurementCount: 1, defaultMeasurements: 1 } };
+}
+
+export async function getImportedShopifyOrders() { return []; }
+export async function getRetainedShopifyBusinessOrder() {
+  return { availability: "available", number: imported.order_number, sourceNumber: imported.reference_order_id,
+    customer: buyer, cancelledAt: null, fulfillmentStatus: "UNFULFILLED", createdAt: timestamp,
+    shippingAddress: null, billingAddress: null, note: null, currency: "INR", subtotal: "3600", discount: "0", shipping: "0", tax: "0",
+    payment: sourcePayment, lines: [{ id: "gid://shopify/LineItem/1", title: pants.name, quantity: 1, currentQuantity: 1,
+      unitCurrency: "INR", unitPrice: "3600.00", currentLineSubtotal: "3600.00",
+      properties: [{ name: "Custom hem", value: "38 inches" }] }] };
+}
+export async function getShopifyDraftPreviews(order: unknown) { return order; }

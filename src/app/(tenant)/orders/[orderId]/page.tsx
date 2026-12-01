@@ -9,12 +9,11 @@ import { ShopifyDeliveryAssignment } from "@/components/orders/shopify-delivery-
 import { getShopifyManagerSetup } from "@/features/orders/shopify-setup";
 import {shopifyDraftSetupAction,searchShopifySetupOptions} from "@/features/orders/shopify-setup-actions";
 import { localOrderReceivable } from "@/features/orders/financial-display";
+import { hasPermission } from "@/lib/permissions/roles";
 import { AttachmentPanel } from "@/components/attachments/attachment-panel";
 import { OrderMessageDialog } from "@/components/communications/order-message-dialog";
-import { MetricCard } from "@/components/dashboard/metric-card";
 import { StatusBadge } from "@/components/design-system/status-badge";
 import { ItemTypeIcon } from "@/components/item-types/item-type-icon";
-import { CommandBar } from "@/components/layout/command-bar";
 import { PageHeader } from "@/components/layout/page-header";
 import { AddPaymentDialog } from "@/components/orders/add-payment-dialog";
 import { ShopifyPaymentPanel } from "@/components/orders/shopify-payment-panel";
@@ -39,6 +38,10 @@ const gstTreatmentLabels: Record<GstTreatment, string> = {
 
 function formatMoney(amount: number) {
   return new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(amount);
+}
+
+function formatRupees(amount: number) {
+  return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format(amount);
 }
 
 function getMeasurementEntries(measurementData: unknown) {
@@ -154,6 +157,9 @@ export default async function OrderDetailPage({
     standardSizes
   } = await getOrderDetailPageData(orderId);
   const retainedSource=order.source==="shopify"?await getRetainedShopifyBusinessOrder(orderId):null;
+  const sourceCustomizations = retainedSource?.availability === "available"
+    ? retainedSource.lines.filter((line) => line.properties.length > 0)
+    : [];
   const itemTypeById = new Map(itemTypes.map((itemType) => [itemType.id, itemType]));
   const workflowById = new Map(workflows.map((workflow) => [workflow.id, workflow]));
   const paymentModeById = new Map(paymentModes.map((paymentMode) => [paymentMode.id, paymentMode]));
@@ -183,6 +189,15 @@ export default async function OrderDetailPage({
   });
 
   const isShopify = order.source === "shopify";
+  const reference = order.reference_order_id?.trim();
+  const deliveredBy = order.promised_delivery_date;
+  const promisedDate = deliveredBy
+    ? new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(deliveredBy))
+    : null;
+  const canManageOrders = hasPermission(context.membership.role, "orders:manage");
+  const canManageProduction = hasPermission(context.membership.role, "production:manage");
+  const canAssignDelivery = isShopify && !order.delivery_type && shopifySummary?.held === false &&
+    order.order_status !== "cancelled" && canManageOrders;
   const outstandingAmount = localOrderReceivable(order);
   const trackingPath = `/track/${order.tracking_token}`;
   const trackingUrl = trackingPath;
@@ -222,11 +237,11 @@ export default async function OrderDetailPage({
   return (
     <div className="space-y-6">
       <PageHeader
-        title={order.order_number}
-        description={`Order source: ${order.source.replace("_", " ")}`}
+        title={isShopify && reference ? "Shopify order " + reference : order.order_number}
+        description={[customer?.name, isShopify ? order.order_number : order.source.replaceAll("_", " ")].filter(Boolean).join(" · ")}
         actions={
           <>
-            {!isShopify ? <><AddOrderItemsDialog
+            {!isShopify && canManageOrders ? <><AddOrderItemsDialog
               orderId={order.id}
               customerId={order.customer_id}
               orderStatus={order.order_status}
@@ -259,179 +274,288 @@ export default async function OrderDetailPage({
         <p className="font-medium">Production is on hold for owner review</p>
         <p className="mt-1 text-muted-foreground">Shopify source changes require an owner decision. Existing assignments and history are preserved; new starts and completions are blocked.</p>
       </div> : null}
-      <CommandBar>
-        <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-          <span>Customer</span>
-          <CustomerContextSheet customer={customer} measurements={customerMeasurements} orders={customerOrders} orderItems={customerOrderItems} currentOrderId={order.id} />
-        </span>
-        <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-          <span>Order</span>
-          <StatusBadge value={displayOrderStatus} />
-        </span>
-        {fulfillmentLabel !== displayOrderStatus ? (
-          <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-            <span>Fulfillment</span>
-            <StatusBadge value={fulfillmentLabel} />
-          </span>
-        ) : null}
-        <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-          <span>Payment</span>
-          {isShopify ? "Shopify-managed" : <StatusBadge value={order.payment_status} />}
-        </span>
-        <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-          {deliveredItems}/{items.length} items delivered
-        </span>
-        <span className="rounded-full bg-muted px-2 py-1 text-xs text-muted-foreground">
-          Promised {order.promised_delivery_date ?? "not set"}
-        </span>
-      </CommandBar>
-      {isShopify ? (
-        <div className="rounded-md border bg-muted/30 p-4 text-sm">
-          <p className="font-medium">Shopify-managed order</p>
-          <p className="mt-1 text-muted-foreground">Payments, shipping and source tax remain in Shopify. The values below describe accepted production merchandise only, not a local invoice or collectible balance. Automatic messages are disabled.</p>
-        </div>
-      ) : <Card>
-        <CardHeader>
-          <div className="flex flex-col justify-between gap-3 md:flex-row md:items-start">
-            <div>
-              <CardTitle>Customer messages</CardTitle>
-              <CardDescription>
-                Queue dry-run tracking links and payment reminders. Live WhatsApp/email sending is still disabled.
-              </CardDescription>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <OrderMessageDialog
-                channel="whatsapp"
-                customer={customer}
-                order={order}
-                tenant={context.tenant}
-                trackingUrl={trackingUrl}
-                triggerType="manual_tracking_link"
-              />
-              <OrderMessageDialog
-                channel="email"
-                customer={customer}
-                order={order}
-                tenant={context.tenant}
-                trackingUrl={trackingUrl}
-                triggerType="manual_tracking_link"
-              />
-              {outstandingAmount > 0 ? (
-                <>
-                  <OrderMessageDialog
-                    channel="whatsapp"
-                    customer={customer}
-                    order={order}
-                    tenant={context.tenant}
-                    trackingUrl={trackingUrl}
-                    triggerType="manual_payment_reminder"
-                  />
-                  <OrderMessageDialog
-                    channel="email"
-                    customer={customer}
-                    order={order}
-                    tenant={context.tenant}
-                    trackingUrl={trackingUrl}
-                    triggerType="manual_payment_reminder"
-                  />
-                </>
-              ) : null}
-            </div>
-          </div>
-        </CardHeader>
-        {orderMessages.length ? (
-          <CardContent className="border-t pt-4">
-            <div className="space-y-3">
-              <p className="text-sm font-medium">Recent message history</p>
-              <div className="grid gap-3 lg:grid-cols-2">
-                {orderMessages.slice(0, 4).map((message) => (
-                  <div key={message.id} className="rounded-md border bg-muted/10 p-3 text-sm">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-medium">{message.trigger_type ? message.trigger_type.replaceAll("_", " ") : "manual message"}</p>
-                      <Badge variant="neutral">{message.status}</Badge>
-                    </div>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      {message.channel} · {message.recipient_phone ?? message.recipient_email} · {new Date(message.created_at).toLocaleString("en-IN")}
-                    </p>
-                    <p className="mt-2 line-clamp-2 text-muted-foreground">{message.body_text}</p>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </CardContent>
-        ) : null}
-      </Card>}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-5">
-        <MetricCard
-          label={isShopify ? "Production merchandise" : "Order total"}
-          value={`₹${formatMoney(order.total_amount)}`}
-          hint={isShopify ? "Accepted source merchandise after discount; excludes shipping and tax" : order.gst_amount > 0 ? `Includes GST ₹${formatMoney(order.gst_amount)}` : `Discount ₹${formatMoney(order.discount_amount)}`}
-        />
-        {!isShopify ? <><MetricCard label="Amount paid" value={`₹${formatMoney(order.amount_paid)}`} hint={order.payment_status.replace("_", " ")} />
-        <MetricCard label="Receivable" value={`₹${formatMoney(outstandingAmount)}`} hint="Derived from order payments" /></> : null}
-        <MetricCard label="Production" value={`${productionCompleteItems}/${items.length}`} hint="Production-complete items" />
-        <MetricCard label="Delivery" value={`${deliveredItems}/${items.length}`} hint={fulfillmentLabel.replaceAll("_", " ")} />
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3 text-sm">
+        {reference && <p className="break-words"><span className="text-muted-foreground">Reference ID</span> <span className="font-medium">{reference}</span></p>}
+        <StatusBadge value={displayOrderStatus} />
+        {fulfillmentLabel !== displayOrderStatus && <StatusBadge value={fulfillmentLabel} />}
+        <CustomerContextSheet customer={customer} measurements={customerMeasurements} orders={customerOrders} orderItems={customerOrderItems} currentOrderId={order.id} />
       </div>
-      <div className="grid gap-6 xl:grid-cols-2">
-        <Card>
-            <CardHeader>
-              <CardTitle>Commercial summary</CardTitle>
-              <CardDescription>Order-level dates, delivery, and internal notes.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <p className="font-medium">Order date</p>
-                  <p className="text-muted-foreground">{order.order_date}</p>
-                </div>
-                <div>
-                  <p className="font-medium">Promised date</p>
-                  <p className="text-muted-foreground">{order.promised_delivery_date ?? "Not set"}</p>
-                </div>
-                <div>
-                  <p className="font-medium">Delivery</p>
-                  {order.delivery_type ? (
-                    <p className="text-muted-foreground">{order.delivery_type.replaceAll("_", " ")}</p>
-                  ) : isShopify && shopifySummary?.held === false && order.order_status !== "cancelled" &&
-                    ["owner_admin", "manager"].includes(context.membership.role) ? (
-                    <ShopifyDeliveryAssignment orderId={order.id} />
-                  ) : (
-                    <p className="font-medium text-amber-800 dark:text-amber-300">Not assigned</p>
-                  )}
-                </div>
-                <div>
-                  <p className="font-medium">Status</p>
-                  <StatusBadge value={displayOrderStatus} />
-                </div>
-                <div>
-                  <p className="font-medium">Reference ID</p>
-                  <p className="text-muted-foreground">{order.reference_order_id ?? "Not set"}</p>
-                </div>
-              </div>
-              <div>
-                <p className="font-medium">Delivery address</p>
-                <p className="text-muted-foreground">{order.delivery_address ?? "Not set"}</p>
-              </div>
-              <Separator />
-              <div>
-                <p className="font-medium">Notes</p>
-                <p className="text-muted-foreground">{order.notes ?? "No notes"}</p>
-              </div>
-            </CardContent>
-          </Card>
-          {!isShopify ? <Card>
-            <CardHeader>
-              <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
-                <div>
-                  <CardTitle>Payment summary</CardTitle>
-                  <CardDescription>Collections are sourced from order payment records.</CardDescription>
-                </div>
-                {outstandingAmount > 0 ? (
-                  <AddPaymentDialog orderId={order.id} outstandingAmount={outstandingAmount} paymentModes={paymentModes} />
-                ) : null}
-              </div>
-            </CardHeader>
-            <CardContent className="space-y-4 text-sm">
+
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
+        <div className="min-w-0 space-y-6">
+          <section aria-labelledby="order-garments" className="space-y-3">
+            <h2 id="order-garments" className="text-lg font-semibold">Garments</h2>
+            <div className="divide-y border-y">
+              {items.map((item) => {
+                const itemStages = (stagesByItemId.get(item.id) ?? []).sort((a, b) => a.sequence_number - b.sequence_number);
+                const workflowInstance = workflowInstanceByItemId.get(item.id);
+                const currentStage =
+                  itemStages.find((stage) => stage.id === workflowInstance?.current_stage_instance_id &&
+                    !["completed", "skipped"].includes(stage.status)) ??
+                  itemStages.find((stage) => ["ready_to_start", "in_progress", "paused", "blocked"].includes(stage.status)) ??
+                  null;
+                const activeLog = currentStage ? activeLogByStageId.get(currentStage.id) : null;
+                const activeWorker = activeLog ? workerById.get(activeLog.worker_id) : null;
+                const completedStageCount = itemStages.filter((stage) => stage.status === "completed").length;
+                const stageProgress = itemStages.length ? Math.round((completedStageCount / itemStages.length) * 100) : 0;
+                const customerStatus = item.customer_status_id ? customerStatusById.get(item.customer_status_id) : null;
+                const effectiveItemStatus = effectivelyDeliveredItemIds.has(item.id) ? "delivered" : item.item_status;
+                // The final stage's mapping is selected when it becomes ready, before delivery.
+                const publicStatus = customerStatus && (!customerStatus.is_final_status || effectiveItemStatus === "delivered")
+                  ? customerStatus.name
+                  : effectiveItemStatus;
+                const workflowComplete = workflowInstance?.status === "completed" ||
+                  ["completed", "delivered"].includes(effectiveItemStatus) ||
+                  (itemStages.length > 0 && itemStages.every((stage) => ["completed", "skipped"].includes(stage.status)));
+                const internalStageLabel = currentStage
+                  ? stageById.get(currentStage.stage_master_id)?.name ?? "Unknown"
+                  : workflowComplete ? "Completed" : effectiveItemStatus === "not_started" ? "Not started" : "No active stage";
+                const linkedMeasurement = item.customer_measurement_id ? customerMeasurementById.get(item.customer_measurement_id) : null;
+                const linkedStandardSize = item.standard_size_id ? standardSizeById.get(item.standard_size_id) : null;
+                const linkedMeasurementEntries = linkedMeasurement ? getMeasurementEntries(linkedMeasurement.measurement_data_json) : [];
+                const linkedStandardSizeEntries = linkedStandardSize ? getMeasurementEntries(linkedStandardSize.measurement_data_json) : [];
+                const linkedMeasurementStandards = linkedMeasurement?.item_type_id
+                  ? measurementFields
+                      .filter((field) => field.item_type_id === linkedMeasurement.item_type_id)
+                      .sort((a, b) => a.sort_order - b.sort_order)
+                  : [];
+                const linkedStandardSizeStandards = linkedStandardSize
+                  ? measurementFields
+                      .filter((field) => field.item_type_id === linkedStandardSize.item_type_id)
+                      .sort((a, b) => a.sort_order - b.sort_order)
+                  : [];
+                const linkedMeasurementDisplayEntries = formatMeasurementEntries({
+                  entries: linkedMeasurementEntries,
+                  standards: linkedMeasurementStandards
+                });
+                const linkedStandardSizeDisplayEntries = formatMeasurementEntries({
+                  entries: linkedStandardSizeEntries,
+                  standards: linkedStandardSizeStandards
+                });
+
+                return (
+                  <div key={item.id} className="min-w-0 py-4">
+                    <div className="flex flex-col justify-between gap-2 md:flex-row md:items-start">
+                      <div>
+                        <p className="break-words font-medium">{item.name} × {item.quantity}</p>
+                        <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                          <ItemTypeIcon
+                            emoji={itemTypeById.get(item.item_type_id)?.icon_emoji}
+                            kind={itemTypeById.get(item.item_type_id)?.icon_kind}
+                            name={itemTypeById.get(item.item_type_id)?.icon_name}
+                            color={itemTypeById.get(item.item_type_id)?.icon_color}
+                          />
+                          {itemTypeById.get(item.item_type_id)?.name ?? "Unknown type"} ·{" "}
+                          {workflowById.get(item.workflow_id)?.name ?? "Unknown workflow"}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusBadge value={effectiveItemStatus} />
+                      </div>
+                    </div>
+                    {item.description && <p className="mt-2 break-words text-sm text-muted-foreground">{item.description}</p>}
+                    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+                      <p className="text-sm text-muted-foreground">{internalStageLabel}</p>
+                      {itemStages.length > 0 && (
+                            <Dialog
+                              title={`${item.name} workflow`}
+                              description="Move stages, assign workers, complete work, or correct the workflow record."
+                              placement="side"
+                              trigger={
+                                <span className="inline-flex min-h-11 items-center gap-2 rounded-md border px-3 text-sm font-medium hover:bg-accent">
+                                  <Route className="size-4" aria-hidden="true" />
+                                  View workflow
+                                </span>
+                              }
+                            >
+                              <ItemWorkflowPanel
+                                item={item}
+                                order={order}
+                                shopifySummary={shopifySummary}
+                                workflow={workflowById.get(item.workflow_id) ?? null}
+                                workflows={workflows}
+                                itemType={itemTypeById.get(item.item_type_id) ?? null}
+                                workflowInstance={workflowInstance ?? null}
+                                 stageInstances={itemStages}
+                                 workflowStages={workflowStages.filter((workflowStage) => workflowStage.workflow_id === item.workflow_id)}
+                                stages={stageMasters}
+                                workers={workers}
+                                workerWorkgroups={workerWorkgroups}
+                                stageWorkgroups={stageWorkgroups}
+                                workgroups={workgroups}
+                                 workLogs={workLogs.filter((log) => log.order_item_id === item.id)}
+                                 contributionRules={contributionRules.filter((rule) => rule.item_type_id === item.item_type_id)}
+                                 contributionCorrections={contributionCorrections.filter((correction) => correction.order_item_id === item.id)}
+                                 canManageProduction={canManageProduction}
+                                 canCorrectCompletedContributions={context.membership.role === "owner_admin"}
+                                 canViewContributionAmounts={context.membership.role === "owner_admin"}
+                                history={itemHistory.filter((event) => event.order_item_id === item.id)}
+                                linkedMeasurement={linkedMeasurement ?? null}
+                                variant="pane"
+                              />
+                            </Dialog>
+                      )}
+                    </div>
+                    <details className="mt-2">
+                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Garment details</summary>
+                    <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
+                      <div>
+                        <p className="font-medium">Internal stage</p>
+                        <p className="text-muted-foreground">
+                          {internalStageLabel}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-medium">Assigned worker</p>
+                        <p className="text-muted-foreground">{activeWorker?.name ?? "None"}</p>
+                      </div>
+                      <div>
+                        <p className="font-medium">Public status</p>
+                        <p className="text-muted-foreground">{publicStatus.replaceAll("_", " ")}</p>
+                      </div>
+                      <div>
+                        <p className="font-medium">Expected</p>
+                        <p className="text-muted-foreground">{item.expected_completion_date ?? "not set"}</p>
+                      </div>
+                    </div>
+                    <div className="mt-4 space-y-2">
+                      <div className="flex items-center justify-between text-xs text-muted-foreground">
+                        <span>
+                          {completedStageCount}/{itemStages.length} stages complete
+                        </span>
+                        <span>{stageProgress}%</span>
+                      </div>
+                      <div className="h-2 overflow-hidden rounded-full bg-muted">
+                        <div className="h-full rounded-full bg-primary" style={{ width: `${stageProgress}%` }} />
+                      </div>
+                    </div>
+                    <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
+                      <p className="text-muted-foreground">Qty {item.quantity}</p>
+                      <p className="text-muted-foreground">Final ₹{formatMoney(item.final_price)}</p>
+                      <p className="text-muted-foreground">
+                        Delivery {item.delivery_type_override?.replace("_", " ") ?? "uses order"}
+                      </p>
+                    </div>
+                    {linkedStandardSize || linkedMeasurement ? (
+                      <div className="mt-4 rounded-md border bg-muted/20 p-3 text-sm">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div>
+                            <p className="font-medium">Fit reference</p>
+                            <p className="text-muted-foreground">
+                              {linkedStandardSize
+                                ? `${linkedStandardSize.size_label} standard size`
+                                : linkedMeasurement?.reference_name ??
+                                  (linkedMeasurement?.item_type_id ? itemTypeById.get(linkedMeasurement.item_type_id)?.name : "General measurement")}
+                            </p>
+                          </div>
+                          {linkedStandardSize ? (
+                            <span className="rounded-full bg-neutral-950 px-2 py-1 text-xs text-white">standard</span>
+                          ) : linkedMeasurement?.is_default ? (
+                            <span className="rounded-full bg-neutral-950 px-2 py-1 text-xs text-white">default</span>
+                          ) : null}
+                        </div>
+                        {linkedStandardSizeDisplayEntries.length || linkedMeasurementDisplayEntries.length ? (
+                          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {(linkedStandardSize ? linkedStandardSizeDisplayEntries : linkedMeasurementDisplayEntries).slice(0, 6).map(({ key, label, unit, value }) => (
+                              <div key={key} className="rounded-md bg-background px-2 py-1 text-xs">
+                                <span className="font-medium">{label}</span>
+                                <span className="text-muted-foreground">
+                                  : {value}
+                                  {unit ? ` ${unit}` : ""}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : null}
+                        {linkedMeasurement?.notes ? <p className="mt-2 text-xs text-muted-foreground">{linkedMeasurement.notes}</p> : null}
+                      </div>
+                    ) : null}
+                    <div className="mt-4">
+                      <AttachmentPanel
+                        attachments={attachmentsByItemId.get(item.id) ?? []}
+                        description="Design references, measurement photos, fabric notes, and item-level files for staff."
+                        entityId={item.id}
+                        entityType="order_item"
+                        title="Item attachments"
+                      />
+                    </div>
+                    {itemStages.length ? (
+                      <div className="mt-4 overflow-x-auto">
+                        <div className="flex min-w-max gap-2">
+
+                            {itemStages.map((stage) => (
+                              <div key={stage.id} className="w-40 rounded-md border bg-background p-2">
+                                <div className="space-y-2">
+                                  <p className="line-clamp-2 text-xs font-medium">
+                                    {stage.sequence_number}. {stageById.get(stage.stage_master_id)?.name ?? "Stage"}
+                                  </p>
+                                  <StageStatusIndicator status={stage.status} />
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="mt-3 text-sm text-muted-foreground">Workflow stages are not initialized for this item yet.</p>
+                    )}
+                    {item.notes ? <p className="mt-3 text-sm text-muted-foreground">{item.notes}</p> : null}
+                    </details>
+                  </div>
+                );
+              })}
+              {!items.length ? <p className="text-sm text-muted-foreground">No items on this order.</p> : null}
+            </div>
+            {sourceCustomizations.length > 0 && <div className="space-y-2 text-sm">
+              <h3 className="font-semibold">Shopify customizations</h3>
+              <ul className="space-y-2">
+                {sourceCustomizations.map((line) => (
+                  <li key={line.id} className="break-words">
+                    <p className="font-medium">{line.title}</p>
+                    <dl className="text-muted-foreground">
+                      {line.properties.map((property, index) => (
+                        <div key={index}><dt className="inline font-medium">{property.name} </dt><dd className="inline">{property.value}</dd></div>
+                      ))}
+                    </dl>
+                  </li>
+                ))}
+              </ul>
+            </div>}
+          </section>
+          <section aria-labelledby="order-delivery" className="flex flex-wrap items-center justify-between gap-3 border-b pb-4">
+            <div className="min-w-0 space-y-1">
+              <h2 id="order-delivery" className="text-lg font-semibold">Delivery</h2>
+              <p className="break-words text-sm">
+                {order.delivery_type ? <span className="capitalize">{order.delivery_type.replaceAll("_", " ")}</span>
+                  : <span className="font-medium text-amber-800 dark:text-amber-300">Not assigned</span>}
+                {promisedDate && <span className="text-muted-foreground"> · Promised {promisedDate}</span>}
+              </p>
+              {order.delivery_address && <p className="whitespace-pre-line break-words text-sm text-muted-foreground">{order.delivery_address}</p>}
+            </div>
+            {canAssignDelivery && <ShopifyDeliveryAssignment orderId={order.id} />}
+          </section>
+        </div>
+
+        <aside aria-label="Order summary" className="min-w-0 space-y-4 rounded-md bg-muted/50 p-4 lg:sticky lg:top-24">
+          <h2 className="text-lg font-semibold">Order summary</h2>
+          <dl className="space-y-2 text-sm tabular-nums">
+            {isShopify ? <>
+              {shopifyPayment?.availability === "available" ? <>
+                <div className="flex justify-between gap-3"><dt>Shopify total</dt><dd className="break-words text-right font-medium">{shopifyPayment.currency} {shopifyPayment.amounts.total}</dd></div>
+                <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right font-medium">{shopifyPayment.statusLabel}</dd></div>
+              </> : <div className="flex justify-between gap-3"><dt>Shopify payment</dt><dd className="text-right">Unavailable</dd></div>}
+            </> : <>
+              <div className="flex justify-between gap-3"><dt>Total</dt><dd>{formatRupees(order.total_amount)}</dd></div>
+              <div className="flex justify-between gap-3"><dt>Paid</dt><dd>{formatRupees(order.amount_paid)}</dd></div>
+              <div className="flex justify-between gap-3 border-t pt-2 font-semibold"><dt>Balance due</dt><dd>{formatRupees(outstandingAmount)}</dd></div>
+            </>}
+          </dl>
+          {!isShopify && canManageOrders && outstandingAmount > 0 && (
+            <AddPaymentDialog orderId={order.id} outstandingAmount={outstandingAmount} paymentModes={paymentModes} />
+          )}
+          <details className="border-t">
+            <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{isShopify ? "Shopify payment details" : "Payment details and history"}</summary>
+            {isShopify ? <ShopifyPaymentPanel payment={shopifyPayment ?? { availability: "unavailable" }} /> : (
+            <div className="space-y-4 pb-4 text-sm">
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <p className="text-xs font-medium text-muted-foreground">Subtotal</p>
@@ -523,228 +647,102 @@ export default async function OrderDetailPage({
                   </div>
                 </details>
               ) : null}
-            </CardContent>
-          </Card> : <ShopifyPaymentPanel payment={shopifyPayment ?? { availability: "unavailable" }} />}
-      </div>
-      <div className="space-y-6">
-          {retainedSource&&<details className="rounded-lg border p-4"><summary className="cursor-pointer py-2 font-medium">Shopify order details</summary>
-            <div className="mt-4"><ShopifyImportedOrder order={retainedSource} embedded/></div></details>}
-          <Card>
-            <CardHeader>
-              <CardTitle>Production items</CardTitle>
-              <CardDescription>Each item is a production unit with its own workflow.</CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {items.map((item) => {
-                const itemStages = (stagesByItemId.get(item.id) ?? []).sort((a, b) => a.sequence_number - b.sequence_number);
-                const workflowInstance = workflowInstanceByItemId.get(item.id);
-                const currentStage =
-                  itemStages.find((stage) => stage.id === workflowInstance?.current_stage_instance_id &&
-                    !["completed", "skipped"].includes(stage.status)) ??
-                  itemStages.find((stage) => ["ready_to_start", "in_progress", "paused", "blocked"].includes(stage.status)) ??
-                  null;
-                const activeLog = currentStage ? activeLogByStageId.get(currentStage.id) : null;
-                const activeWorker = activeLog ? workerById.get(activeLog.worker_id) : null;
-                const completedStageCount = itemStages.filter((stage) => stage.status === "completed").length;
-                const stageProgress = itemStages.length ? Math.round((completedStageCount / itemStages.length) * 100) : 0;
-                const customerStatus = item.customer_status_id ? customerStatusById.get(item.customer_status_id) : null;
-                const effectiveItemStatus = effectivelyDeliveredItemIds.has(item.id) ? "delivered" : item.item_status;
-                // The final stage's mapping is selected when it becomes ready, before delivery.
-                const publicStatus = customerStatus && (!customerStatus.is_final_status || effectiveItemStatus === "delivered")
-                  ? customerStatus.name
-                  : effectiveItemStatus;
-                const workflowComplete = workflowInstance?.status === "completed" ||
-                  ["completed", "delivered"].includes(effectiveItemStatus) ||
-                  (itemStages.length > 0 && itemStages.every((stage) => ["completed", "skipped"].includes(stage.status)));
-                const internalStageLabel = currentStage
-                  ? stageById.get(currentStage.stage_master_id)?.name ?? "Unknown"
-                  : workflowComplete ? "Completed" : effectiveItemStatus === "not_started" ? "Not started" : "No active stage";
-                const linkedMeasurement = item.customer_measurement_id ? customerMeasurementById.get(item.customer_measurement_id) : null;
-                const linkedStandardSize = item.standard_size_id ? standardSizeById.get(item.standard_size_id) : null;
-                const linkedMeasurementEntries = linkedMeasurement ? getMeasurementEntries(linkedMeasurement.measurement_data_json) : [];
-                const linkedStandardSizeEntries = linkedStandardSize ? getMeasurementEntries(linkedStandardSize.measurement_data_json) : [];
-                const linkedMeasurementStandards = linkedMeasurement?.item_type_id
-                  ? measurementFields
-                      .filter((field) => field.item_type_id === linkedMeasurement.item_type_id)
-                      .sort((a, b) => a.sort_order - b.sort_order)
-                  : [];
-                const linkedStandardSizeStandards = linkedStandardSize
-                  ? measurementFields
-                      .filter((field) => field.item_type_id === linkedStandardSize.item_type_id)
-                      .sort((a, b) => a.sort_order - b.sort_order)
-                  : [];
-                const linkedMeasurementDisplayEntries = formatMeasurementEntries({
-                  entries: linkedMeasurementEntries,
-                  standards: linkedMeasurementStandards
-                });
-                const linkedStandardSizeDisplayEntries = formatMeasurementEntries({
-                  entries: linkedStandardSizeEntries,
-                  standards: linkedStandardSizeStandards
-                });
+            </div>
 
-                return (
-                  <div key={item.id} className="rounded-md border p-4">
-                    <div className="flex flex-col justify-between gap-2 md:flex-row md:items-start">
-                      <div>
-                        <p className="font-medium">{item.name}</p>
-                        <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
-                          <ItemTypeIcon
-                            emoji={itemTypeById.get(item.item_type_id)?.icon_emoji}
-                            kind={itemTypeById.get(item.item_type_id)?.icon_kind}
-                            name={itemTypeById.get(item.item_type_id)?.icon_name}
-                            color={itemTypeById.get(item.item_type_id)?.icon_color}
-                          />
-                          {itemTypeById.get(item.item_type_id)?.name ?? "Unknown type"} ·{" "}
-                          {workflowById.get(item.workflow_id)?.name ?? "Unknown workflow"}
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge value={publicStatus} />
-                      </div>
-                    </div>
-                    <div className="mt-3 grid gap-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
-                      <div>
-                        <p className="font-medium">Internal stage</p>
-                        <p className="text-muted-foreground">
-                          {internalStageLabel}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="font-medium">Assigned worker</p>
-                        <p className="text-muted-foreground">{activeWorker?.name ?? "None"}</p>
-                      </div>
-                      <div>
-                        <p className="font-medium">Public status</p>
-                        <p className="text-muted-foreground">{publicStatus.replaceAll("_", " ")}</p>
-                      </div>
-                      <div>
-                        <p className="font-medium">Expected</p>
-                        <p className="text-muted-foreground">{item.expected_completion_date ?? "not set"}</p>
-                      </div>
-                    </div>
-                    <div className="mt-4 space-y-2">
-                      <div className="flex items-center justify-between text-xs text-muted-foreground">
-                        <span>
-                          {completedStageCount}/{itemStages.length} stages complete
-                        </span>
-                        <span>{stageProgress}%</span>
-                      </div>
-                      <div className="h-2 overflow-hidden rounded-full bg-muted">
-                        <div className="h-full rounded-full bg-primary" style={{ width: `${stageProgress}%` }} />
-                      </div>
-                    </div>
-                    <div className="mt-4 grid gap-2 text-sm sm:grid-cols-2">
-                      <p className="text-muted-foreground">Qty {item.quantity}</p>
-                      <p className="text-muted-foreground">Final ₹{formatMoney(item.final_price)}</p>
-                      <p className="text-muted-foreground">
-                        Delivery {item.delivery_type_override?.replace("_", " ") ?? "uses order"}
-                      </p>
-                    </div>
-                    {linkedStandardSize || linkedMeasurement ? (
-                      <div className="mt-4 rounded-md border bg-muted/20 p-3 text-sm">
-                        <div className="flex flex-wrap items-start justify-between gap-2">
-                          <div>
-                            <p className="font-medium">Fit reference</p>
-                            <p className="text-muted-foreground">
-                              {linkedStandardSize
-                                ? `${linkedStandardSize.size_label} standard size`
-                                : linkedMeasurement?.reference_name ??
-                                  (linkedMeasurement?.item_type_id ? itemTypeById.get(linkedMeasurement.item_type_id)?.name : "General measurement")}
-                            </p>
-                          </div>
-                          {linkedStandardSize ? (
-                            <span className="rounded-full bg-neutral-950 px-2 py-1 text-xs text-white">standard</span>
-                          ) : linkedMeasurement?.is_default ? (
-                            <span className="rounded-full bg-neutral-950 px-2 py-1 text-xs text-white">default</span>
-                          ) : null}
-                        </div>
-                        {linkedStandardSizeDisplayEntries.length || linkedMeasurementDisplayEntries.length ? (
-                          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                            {(linkedStandardSize ? linkedStandardSizeDisplayEntries : linkedMeasurementDisplayEntries).slice(0, 6).map(({ key, label, unit, value }) => (
-                              <div key={key} className="rounded-md bg-background px-2 py-1 text-xs">
-                                <span className="font-medium">{label}</span>
-                                <span className="text-muted-foreground">
-                                  : {value}
-                                  {unit ? ` ${unit}` : ""}
-                                </span>
-                              </div>
-                            ))}
-                          </div>
-                        ) : null}
-                        {linkedMeasurement?.notes ? <p className="mt-2 text-xs text-muted-foreground">{linkedMeasurement.notes}</p> : null}
-                      </div>
-                    ) : null}
-                    <div className="mt-4">
-                      <AttachmentPanel
-                        attachments={attachmentsByItemId.get(item.id) ?? []}
-                        description="Design references, measurement photos, fabric notes, and item-level files for staff."
-                        entityId={item.id}
-                        entityType="order_item"
-                        title="Item attachments"
-                      />
-                    </div>
-                    {itemStages.length ? (
-                      <div className="mt-4 overflow-x-auto">
-                        <div className="flex min-w-max gap-2">
-                            <Dialog
-                              title={`${item.name} workflow`}
-                              description="Move stages, assign workers, complete work, or correct the workflow record."
-                              placement="side"
-                              trigger={
-                                <span className="inline-flex h-[76px] w-12 items-center justify-center rounded-md border border-dashed hover:bg-accent" title="Open workflow">
-                                  <Route className="h-5 w-5" />
-                                  <span className="sr-only">Open workflow</span>
-                                </span>
-                              }
-                            >
-                              <ItemWorkflowPanel
-                                item={item}
-                                order={order}
-                                shopifySummary={shopifySummary}
-                                workflow={workflowById.get(item.workflow_id) ?? null}
-                                workflows={workflows}
-                                itemType={itemTypeById.get(item.item_type_id) ?? null}
-                                workflowInstance={workflowInstance ?? null}
-                                 stageInstances={itemStages}
-                                 workflowStages={workflowStages.filter((workflowStage) => workflowStage.workflow_id === item.workflow_id)}
-                                stages={stageMasters}
-                                workers={workers}
-                                workerWorkgroups={workerWorkgroups}
-                                stageWorkgroups={stageWorkgroups}
-                                workgroups={workgroups}
-                                 workLogs={workLogs.filter((log) => log.order_item_id === item.id)}
-                                 contributionRules={contributionRules.filter((rule) => rule.item_type_id === item.item_type_id)}
-                                 contributionCorrections={contributionCorrections.filter((correction) => correction.order_item_id === item.id)}
-                                 canCorrectCompletedContributions={context.membership.role === "owner_admin"}
-                                 canViewContributionAmounts={context.membership.role === "owner_admin"}
-                                history={itemHistory.filter((event) => event.order_item_id === item.id)}
-                                linkedMeasurement={linkedMeasurement ?? null}
-                                variant="pane"
-                              />
-                            </Dialog>
-                            {itemStages.map((stage) => (
-                              <div key={stage.id} className="w-40 rounded-md border bg-background p-2">
-                                <div className="space-y-2">
-                                  <p className="line-clamp-2 text-xs font-medium">
-                                    {stage.sequence_number}. {stageById.get(stage.stage_master_id)?.name ?? "Stage"}
-                                  </p>
-                                  <StageStatusIndicator status={stage.status} />
-                                </div>
-                              </div>
-                            ))}
-                        </div>
-                      </div>
-                    ) : (
-                      <p className="mt-3 text-sm text-muted-foreground">Workflow stages are not initialized for this item yet.</p>
-                    )}
-                    {item.notes ? <p className="mt-3 text-sm text-muted-foreground">{item.notes}</p> : null}
-                  </div>
-                );
-              })}
-              {!items.length ? <p className="text-sm text-muted-foreground">No items on this order.</p> : null}
-            </CardContent>
-          </Card>
+            )}
+          </details>
+        </aside>
       </div>
+
+      <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Order information</summary>
+        <dl className="grid gap-4 pb-4 text-sm sm:grid-cols-3">
+          <div><dt className="text-muted-foreground">Order date</dt><dd>{order.order_date}</dd></div>
+          <div><dt className="text-muted-foreground">Production complete</dt><dd>{productionCompleteItems}/{items.length} garments</dd></div>
+          <div><dt className="text-muted-foreground">Delivered</dt><dd>{deliveredItems}/{items.length} garments</dd></div>
+          {isShopify && <div><dt className="text-muted-foreground">Production merchandise</dt><dd>{formatRupees(order.total_amount)} · excludes shipping and tax</dd></div>}
+          {order.notes && <div className="sm:col-span-3"><dt className="text-muted-foreground">Notes</dt><dd className="whitespace-pre-wrap break-words">{order.notes}</dd></div>}
+        </dl>
+      </details>
+      {retainedSource && <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Shopify order details</summary>
+        <ShopifyImportedOrder order={retainedSource} embedded />
+      </details>}
+      {!isShopify && <details className="border-b">
+        <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Customer messages</summary>
+        <Card>
+        <CardHeader>
+          <div className="flex flex-col justify-between gap-3 md:flex-row md:items-start">
+            <div>
+              <CardTitle>Customer messages</CardTitle>
+              <CardDescription>
+                Queue dry-run tracking links and payment reminders. Live WhatsApp/email sending is still disabled.
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <OrderMessageDialog
+                channel="whatsapp"
+                customer={customer}
+                order={order}
+                tenant={context.tenant}
+                trackingUrl={trackingUrl}
+                triggerType="manual_tracking_link"
+              />
+              <OrderMessageDialog
+                channel="email"
+                customer={customer}
+                order={order}
+                tenant={context.tenant}
+                trackingUrl={trackingUrl}
+                triggerType="manual_tracking_link"
+              />
+              {outstandingAmount > 0 ? (
+                <>
+                  <OrderMessageDialog
+                    channel="whatsapp"
+                    customer={customer}
+                    order={order}
+                    tenant={context.tenant}
+                    trackingUrl={trackingUrl}
+                    triggerType="manual_payment_reminder"
+                  />
+                  <OrderMessageDialog
+                    channel="email"
+                    customer={customer}
+                    order={order}
+                    tenant={context.tenant}
+                    trackingUrl={trackingUrl}
+                    triggerType="manual_payment_reminder"
+                  />
+                </>
+              ) : null}
+            </div>
+          </div>
+        </CardHeader>
+        {orderMessages.length ? (
+          <CardContent className="border-t pt-4">
+            <div className="space-y-3">
+              <p className="text-sm font-medium">Recent message history</p>
+              <div className="grid gap-3 lg:grid-cols-2">
+                {orderMessages.slice(0, 4).map((message) => (
+                  <div key={message.id} className="rounded-md border bg-muted/10 p-3 text-sm">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-medium">{message.trigger_type ? message.trigger_type.replaceAll("_", " ") : "manual message"}</p>
+                      <Badge variant="neutral">{message.status}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {message.channel} · {message.recipient_phone ?? message.recipient_email} · {new Date(message.created_at).toLocaleString("en-IN")}
+                    </p>
+                    <p className="mt-2 line-clamp-2 text-muted-foreground">{message.body_text}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </CardContent>
+        ) : null}
+
+        </Card>
+      </details>}
     </div>
   );
 }

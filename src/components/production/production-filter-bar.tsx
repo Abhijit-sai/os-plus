@@ -58,7 +58,6 @@ export function ProductionFilterBar({
   selectedWorkflowLabel,
   workflows
 }: ProductionFilterBarProps) {
-  const [searchOpen, setSearchOpen] = useState(false);
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const [itemTypeOpen, setItemTypeOpen] = useState(false);
   const workflowRef = useRef<HTMLDivElement>(null);
@@ -110,6 +109,37 @@ export function ProductionFilterBar({
 
   return (
     <div className="rounded-[14px] border bg-card p-2 shadow-sm">
+      <form key={search} role="search" className="mb-2 flex min-w-0 max-w-xl items-center gap-2">
+        <Label htmlFor="q" className="sr-only">
+          Search production by item, order number, reference ID, customer, or stage
+        </Label>
+        <div className="relative min-w-0 flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            id="q"
+            name="q"
+            defaultValue={search}
+            placeholder="Search item, order, reference ID…"
+            className="min-h-11 pl-9"
+          />
+        </div>
+        <input type="hidden" name="queue" value={queueFilter} />
+        {activeView === "board" ? <input type="hidden" name="view" value="board" /> : null}
+        {selectedWorkflowIds.map((workflowId) => (
+          <input key={workflowId} type="hidden" name="workflowId" value={workflowId} />
+        ))}
+        {selectedItemTypeIds.map((itemTypeId) => (
+          <input key={itemTypeId} type="hidden" name="itemTypeId" value={itemTypeId} />
+        ))}
+        <Button type="submit" className="min-h-11">
+          Search
+        </Button>
+        {search ? (
+          <Button asChild type="button" size="sm" variant="ghost">
+            <Link href={clearSearchHref}>Clear</Link>
+          </Button>
+        ) : null}
+      </form>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
           <Button asChild size="sm" variant={activeView === "list" ? "default" : "outline"}>
@@ -127,52 +157,6 @@ export function ProductionFilterBar({
         </div>
 
         <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-          {searchOpen ? (
-            <form className="flex min-w-[220px] flex-1 items-center justify-end gap-2 sm:max-w-[460px]">
-              <Label htmlFor="q" className="sr-only">
-                Search production by item, order number, reference ID, customer, or stage
-              </Label>
-              <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                <Input
-                  id="q"
-                  name="q"
-                  defaultValue={search}
-                  placeholder="Search item, order, reference ID…"
-                  className="h-9 pl-9"
-                  autoFocus
-                />
-              </div>
-              <input type="hidden" name="queue" value={queueFilter} />
-              {activeView === "board" ? <input type="hidden" name="view" value="board" /> : null}
-              {selectedWorkflowIds.map((workflowId) => (
-                <input key={workflowId} type="hidden" name="workflowId" value={workflowId} />
-              ))}
-              {selectedItemTypeIds.map((itemTypeId) => (
-                <input key={itemTypeId} type="hidden" name="itemTypeId" value={itemTypeId} />
-              ))}
-              <Button type="submit" size="sm">
-                Apply
-              </Button>
-              {search ? (
-                <Button asChild type="button" size="sm" variant="ghost">
-                  <Link href={clearSearchHref}>Clear</Link>
-                </Button>
-              ) : null}
-            </form>
-          ) : (
-            <Button
-              type="button"
-              size="sm"
-              variant={search ? "default" : "outline"}
-              className="gap-2"
-              onClick={() => setSearchOpen(true)}
-            >
-              <Search className="h-4 w-4" />
-              {search ? <span className="max-w-[180px] truncate">{search}</span> : <span className="sr-only">Search</span>}
-            </Button>
-          )}
-
           <div ref={workflowRef} className="relative">
             <Button ref={workflowTriggerRef} type="button" size="sm" variant="outline" className="gap-2" aria-expanded={workflowOpen} aria-controls={workflowPopupId} aria-haspopup="dialog" onClick={() => setWorkflowOpen((open) => !open)}>
               <GitBranch className="h-4 w-4" />
@@ -206,7 +190,7 @@ export function ProductionFilterBar({
                     <Link href={allWorkflowsHref}>All</Link>
                   </Button>
                   <Button type="submit" size="sm">
-                    Apply
+                    Search
                   </Button>
                 </div>
               </form>

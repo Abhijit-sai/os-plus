@@ -152,7 +152,7 @@ export async function getCustomerDetailPageData(customerId: string) {
   const context = await requireTenantContext();
   const supabase = createSupabaseServiceRoleClient();
 
-  const [customer, measurements, itemTypes, measurementFields, orders] = await Promise.all([
+  const [customer, measurements, itemTypes, measurementFields, orders, activeOrders] = await Promise.all([
     supabase
       .from("customers")
       .select("*")
@@ -188,6 +188,15 @@ export async function getCustomerDetailPageData(customerId: string) {
       .eq("customer_id", customerId)
       .is("deleted_at", null)
       .order("order_date", { ascending: false })
+      .limit(20),
+    supabase
+      .from("local_operational_orders")
+      .select("*")
+      .eq("tenant_id", context.tenant.id)
+      .eq("customer_id", customerId)
+      .is("deleted_at", null)
+      .not("order_status", "in", "(completed,delivered,cancelled)")
+      .order("order_date", { ascending: false })
       .limit(20)
   ]);
 
@@ -199,13 +208,13 @@ export async function getCustomerDetailPageData(customerId: string) {
     notFound();
   }
 
-  for (const result of [measurements, itemTypes, measurementFields, orders]) {
+  for (const result of [measurements, itemTypes, measurementFields, orders, activeOrders]) {
     if (result.error) {
       throw new Error(`Unable to load customer detail: ${result.error.message}`);
     }
   }
 
-  const orderIds = (orders.data ?? []).map((order) => order.id);
+  const orderIds = [...new Set([...(orders.data ?? []), ...(activeOrders.data ?? [])].map((order) => order.id))];
   const [orderItems, payments] = orderIds.length
     ? await Promise.all([
         supabase
@@ -244,7 +253,7 @@ export async function getCustomerDetailPageData(customerId: string) {
     groups.set(payment.order_id, rows);
     return groups;
   }, new Map<string, OrderPayment[]>());
-  const orderHistoryRows = (orders.data ?? []).map((order): CustomerOrderHistoryRow => {
+  function toHistoryRow(order: Order): CustomerOrderHistoryRow {
     const orderPayments = paymentsByOrder.get(order.id) ?? [];
     const amountPaid = orderPayments.length ? orderPayments.reduce((total, payment) => total + payment.amount, 0) : order.amount_paid;
 
@@ -255,7 +264,8 @@ export async function getCustomerDetailPageData(customerId: string) {
       pendingAmount: Math.max(0, order.total_amount - amountPaid),
       totalAmount: order.total_amount
     };
-  });
+  }
+  const orderHistoryRows = (orders.data ?? []).map(toHistoryRow);
   const detailSummary: CustomerDetailSummary = {
     activeOrders: (orders.data ?? []).filter((order) => !["completed", "delivered", "cancelled"].includes(order.order_status)).length,
     defaultMeasurements: (measurements.data ?? []).filter((measurement: CustomerMeasurement) => measurement.is_default).length,
@@ -291,6 +301,7 @@ export async function getCustomerDetailPageData(customerId: string) {
     itemTypes: itemTypes.data ?? [],
     measurementFields: measurementFields.data ?? [],
     orderHistoryRows,
+    activeOrderRows: (activeOrders.data ?? []).map(toHistoryRow),
     orderItems: orderItems.data ?? [],
     orders: orders.data ?? [],
     payments: payments.data ?? [],
