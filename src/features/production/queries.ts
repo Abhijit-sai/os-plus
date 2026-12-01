@@ -57,7 +57,7 @@ export async function getProductionPageData(filters: { itemTypeIds: string[]; wo
   const itemIds = items.data.map((item) => item.id);
   const orderIds = [...new Set((items.data ?? []).map((item) => item.order_id))];
   const orders = orderIds.length
-    ? await readProductionReferences(orderIds, (ids, from, to) => supabase.from("operational_orders").select("id, order_number, customer_id, source").eq("tenant_id", context.tenant.id).in("id", ids).is("deleted_at", null).order("id").range(from, to))
+    ? await readProductionReferences(orderIds, (ids, from, to) => supabase.from("operational_orders").select("id, order_number, reference_order_id, customer_id, source").eq("tenant_id", context.tenant.id).in("id", ids).is("deleted_at", null).order("id").range(from, to))
     : { data: [], error: null };
   const customerIds = [...new Set((orders.data ?? []).map((order) => order.customer_id))];
 

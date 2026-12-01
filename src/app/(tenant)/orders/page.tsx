@@ -135,7 +135,7 @@ export default async function OrdersPage({
     { label: "Source", name: "source", value: sourceFilter, options: sourceOptions }
   ];
   const gridClassName =
-    "grid gap-3 lg:grid-cols-[1.15fr_1fr_0.8fr_0.9fr_0.8fr_0.8fr_0.8fr_0.72fr_44px]";
+    "grid gap-3 lg:grid-cols-[1.15fr_0.85fr_1fr_0.8fr_0.9fr_0.8fr_0.8fr_0.8fr_0.72fr_32px]";
   const buildViewHref = (view: string) => {
     const params = new URLSearchParams();
 
@@ -233,7 +233,7 @@ export default async function OrdersPage({
         <CommandBar className="items-end">
           <div className="min-w-[220px] flex-1">
               <Label htmlFor="q" className="sr-only">
-              Order or customer
+              Search orders by order number, reference ID, customer, or phone
             </Label>
             <div className="relative">
               <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -241,7 +241,7 @@ export default async function OrdersPage({
                 id="q"
                 name="q"
                 defaultValue={search}
-                placeholder="Search order, customer, or phone"
+                placeholder="Search order, reference ID, customer, or phone"
                 className="pl-9"
               />
             </div>
@@ -278,6 +278,7 @@ export default async function OrdersPage({
         <CardContent className="p-0">
           <div className={`${gridClassName} border-b px-4 py-3 text-xs font-medium uppercase text-muted-foreground`}>
             <span>Order</span>
+            <span>Reference ID</span>
             <span>Customer</span>
             <span>Payment</span>
             <span>Production</span>
@@ -315,9 +316,13 @@ export default async function OrdersPage({
                       {draft ? <span className="text-xs font-medium text-muted-foreground">Needs manager setup</span> :
                         order.source === "shopify" && holdByOrder.get(order.id) !== false ? <span className="text-xs font-medium text-destructive">Production held · owner review</span> : null}
                     </div>
-                    {order.reference_order_id ? (
-                      <p className="mt-1 truncate text-xs text-muted-foreground">Ref {order.reference_order_id}</p>
-                    ) : null}
+                  </div>
+
+                  <div className="min-w-0">
+                    <span className="block text-xs text-muted-foreground lg:hidden">Reference ID</span>
+                    <p className="font-medium [overflow-wrap:anywhere]">
+                      {order.reference_order_id?.trim() || "—"}
+                    </p>
                   </div>
 
                   <div className="min-w-0">
