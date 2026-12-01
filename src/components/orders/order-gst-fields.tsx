@@ -23,7 +23,7 @@ export function OrderGstFields({
   if (!gstRegistered) return null;
 
   return (
-    <details className="border-b">
+    <details className="border-t">
       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
         GST settings <span className="ml-2 font-normal text-muted-foreground">{enabled ? rate + "%" : "Not applied"}</span>
       </summary>
@@ -33,7 +33,7 @@ export function OrderGstFields({
           Apply GST
         </label>
         {enabled && (
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4">
             <div className="grid gap-2">
               <Label htmlFor="orderGstTreatment">GST treatment</Label>
               <select

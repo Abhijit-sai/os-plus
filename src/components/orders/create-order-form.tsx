@@ -65,7 +65,6 @@ function readSummary(form: HTMLFormElement) {
   return {
     items,
     payment,
-    paymentMode: selectedLabel(form, "initialPaymentModeId"),
     customer: value("customerId") ? customer?.value : undefined,
     reference: value("referenceOrderId"),
     source: selectedLabel(form, "source"),
@@ -125,14 +124,17 @@ export function CreateOrderForm({
   const [furthestStep, setFurthestStep] = useState(0);
   const [returnToReview, setReturnToReview] = useState(false);
   const [recordPayment, setRecordPayment] = useState(false);
+  const [paymentAmount, setPaymentAmount] = useState("");
   const [deliveryType, setDeliveryType] = useState("store_pickup");
   const [summary, setSummary] = useState<ReturnType<typeof readSummary>>();
   const [validationError, setValidationError] = useState("");
   const formRef = useRef<HTMLFormElement>(null);
+  const paymentAmountRef = useRef<HTMLInputElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusTarget = useRef<FormControl | null>(null);
   const submitting = useRef(false);
   const actionId = useId();
+  const paymentPanelId = useId();
   const actionFeedback = useActionFeedback();
   const startAction = actionFeedback?.startAction;
   const finishAction = actionFeedback?.finishAction;
@@ -365,36 +367,69 @@ export function CreateOrderForm({
                 </ReviewSection>
               </div>
 
-              {gstFields}
-              <label className="flex min-h-11 cursor-pointer items-center gap-3 border-t pt-2 text-sm font-medium">
-                <input type="checkbox" checked={recordPayment} onChange={(event) => setRecordPayment(event.target.checked)} className="size-4" />
-                Record a payment
-              </label>
-              <fieldset hidden={!recordPayment} disabled={!recordPayment} className={recordPayment ? "grid gap-4 sm:grid-cols-2" : "hidden"}>
-                <div className="grid gap-2">
-                  <Label htmlFor="initialPaymentAmount">Amount paid</Label>
-                  <Input id="initialPaymentAmount" name="initialPaymentAmount" type="number" min="0.01" step="0.01" required />
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-medium">Payment</h3>
+                  <Button
+                    type="button"
+                    variant={recordPayment ? "ghost" : "outline"}
+                    className="min-h-11"
+                    aria-expanded={recordPayment}
+                    aria-controls={paymentPanelId}
+                    onClick={() => {
+                      setRecordPayment(!recordPayment);
+                      if (recordPayment) {
+                        setPaymentAmount("");
+                        setValidationError("");
+                      } else {
+                        requestAnimationFrame(() => paymentAmountRef.current?.focus());
+                      }
+                    }}
+                  >
+                    {recordPayment ? "Remove payment" : "Record payment"}
+                  </Button>
                 </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="initialPaymentModeId">Payment mode</Label>
-                  <select id="initialPaymentModeId" name="initialPaymentModeId" className={selectClass}>
-                    <option value="">No payment mode</option>
-                    {paymentModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
-                  </select>
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="initialPaymentDate">Payment date</Label>
-                  <Input id="initialPaymentDate" name="initialPaymentDate" type="date" defaultValue={today} />
-                </div>
-                <div className="grid gap-2">
-                  <Label htmlFor="initialPaymentReference">Payment reference</Label>
-                  <Input id="initialPaymentReference" name="initialPaymentReference" />
-                </div>
-                <div className="grid gap-2 sm:col-span-2">
-                  <Label htmlFor="initialPaymentNotes">Payment notes</Label>
-                  <Input id="initialPaymentNotes" name="initialPaymentNotes" />
-                </div>
-              </fieldset>
+                <fieldset id={paymentPanelId} hidden={!recordPayment} className="space-y-3">
+                  {recordPayment && <>
+                    <p className="text-sm text-muted-foreground">The payment will be recorded when you create the order.</p>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="grid min-w-0 gap-2">
+                        <Label htmlFor="initialPaymentAmount">Amount received</Label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Input ref={paymentAmountRef} id="initialPaymentAmount" name="initialPaymentAmount" className="min-h-11 w-28" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required />
+                          {Boolean(summary?.totals.totalAmount) && <Button type="button" variant="link" className="min-h-11 px-0" onClick={() => {
+                            if (formRef.current) setPaymentAmount(readSummary(formRef.current).totals.totalAmount.toFixed(2));
+                          }}>Use full amount</Button>}
+                        </div>
+                      </div>
+                      <div className="grid min-w-0 gap-2">
+                        <Label htmlFor="initialPaymentModeId">Payment method <span className="text-muted-foreground">(optional)</span></Label>
+                        <select id="initialPaymentModeId" name="initialPaymentModeId" className={selectClass}>
+                          <option value="">Select a method</option>
+                          {paymentModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
+                        </select>
+                      </div>
+                    </div>
+                    <details className="border-t">
+                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Payment date, reference and notes</summary>
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <div className="grid gap-2">
+                          <Label htmlFor="initialPaymentDate">Payment date</Label>
+                          <Input id="initialPaymentDate" name="initialPaymentDate" type="date" defaultValue={today} />
+                        </div>
+                        <div className="grid gap-2">
+                          <Label htmlFor="initialPaymentReference">Payment reference</Label>
+                          <Input id="initialPaymentReference" name="initialPaymentReference" />
+                        </div>
+                        <div className="grid gap-2 sm:col-span-2">
+                          <Label htmlFor="initialPaymentNotes">Payment notes</Label>
+                          <Input id="initialPaymentNotes" name="initialPaymentNotes" />
+                        </div>
+                      </div>
+                    </details>
+                  </>}
+                </fieldset>
+              </div>
             </section>
 
             {state.message && (
@@ -417,11 +452,12 @@ export function CreateOrderForm({
                   {summary.totals.discountAmount > 0 && <div className="flex justify-between gap-2"><dt>Discounts</dt><dd>−{money.format(summary.totals.discountAmount)}</dd></div>}
                   <div className="flex justify-between gap-2"><dt>GST</dt><dd>{money.format(summary.totals.gstAmount)}</dd></div>
                   <div className="flex justify-between gap-2 border-t pt-2 font-semibold"><dt>Total</dt><dd>{money.format(summary.totals.totalAmount)}</dd></div>
-                  <div className="flex justify-between gap-2"><dt>Paid{summary.paymentMode && summary.payment > 0 ? " · " + summary.paymentMode : ""}</dt><dd>{money.format(summary.totals.amountPaid)}</dd></div>
+                  <div className="flex justify-between gap-2"><dt>{summary.payment > 0 ? "Payment to record" : "Paid"}</dt><dd className="shrink-0">{money.format(summary.totals.amountPaid)}</dd></div>
                   <div className="flex justify-between gap-2 font-medium"><dt>Balance</dt><dd>{money.format(summary.totals.balance)}</dd></div>
                 </>}
               </dl>
             )}
+            <div hidden={step !== 3} data-order-step="3">{gstFields}</div>
           </aside>
         </div>
 
