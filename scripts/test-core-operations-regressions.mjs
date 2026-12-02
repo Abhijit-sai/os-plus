@@ -17,10 +17,11 @@ function load(path,imports){
 }
 const children=({children})=>children;
 const ui={
- 'next/link':{__esModule:true,default:({children,...props})=>React.createElement('a',props,children)},
+ 'next/link':{__esModule:true,default:({children,scroll,...props})=>React.createElement('a',props,children)},
  'lucide-react':new Proxy({},{get:()=>()=>null}),
  '@/components/ui/card':Object.fromEntries(['Card','CardHeader','CardContent','CardTitle','CardDescription'].map(n=>[n,children])),
  '@/components/ui/button':{Button:children},
+ '@/components/ui/badge':{Badge:children},
  '@/components/layout/page-header':{PageHeader:({title})=>React.createElement('h1',null,title)},
  '@/components/design-system/status-badge':{StatusBadge:({value})=>React.createElement('span',{'data-status':value},value)},
  '@/components/item-types/item-type-icon':{ItemTypeIcon:()=>null},

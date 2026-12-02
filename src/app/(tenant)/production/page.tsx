@@ -17,7 +17,15 @@ import { ProductionFilterBar } from "@/components/production/production-filter-b
 import { ItemWorkflowPanel } from "@/components/production/item-workflow-panel";
 import { hasPermission } from "@/lib/permissions/roles";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import type { DeliveryType } from "@/types/database";
+
+const deliveryLabels: Record<DeliveryType, string> = {
+  store_pickup: "Store pickup",
+  self_delivery: "Self delivery",
+  courier: "Courier"
+};
 
 function daysUntil(date: string | null) {
   if (!date) {
@@ -58,11 +66,11 @@ function getDueLabel(days: number | null) {
   return `Due in ${days} day${days === 1 ? "" : "s"}`;
 }
 
-function getCurrentStepLabel(stageName: string | undefined, isDelivered: boolean, isProductionComplete: boolean) {
+function getCurrentStepLabel(stageName: string | undefined, isDelivered: boolean, isProductionComplete: boolean, hasWorkflow: boolean) {
   if (isDelivered) return "Delivered";
   if (isProductionComplete) return "Production complete";
   if (!stageName) {
-    return "Workflow not initialized";
+    return hasWorkflow ? "No active step" : "Workflow not set up";
   }
 
   if (!isDelivered && stageName.toLowerCase() === "delivered") {
@@ -72,16 +80,23 @@ function getCurrentStepLabel(stageName: string | undefined, isDelivered: boolean
   return stageName;
 }
 
-function getDueProgress(days: number | null) {
-  if (days === null) {
-    return 20;
-  }
+function ProductionProgress({ completed, total }: { completed: number; total: number }) {
+  if (!total) return <span className="text-xs text-muted-foreground">No stages</span>;
 
-  if (days < 0) {
-    return 100;
-  }
+  return (
+    <div className="space-y-1.5">
+      <div className="h-1.5 max-w-44 overflow-hidden rounded-full bg-muted" aria-hidden="true">
+        <div className="h-full rounded-full bg-primary" style={{ width: `${(completed / total) * 100}%` }} />
+      </div>
+      <p className="text-xs tabular-nums text-muted-foreground">{completed}/{total} stages complete</p>
+    </div>
+  );
+}
 
-  return Math.max(10, Math.min(100, 100 - days * 12));
+function ProductionStatus({ value }: { value: string }) {
+  if (value === "production_held") return <Badge variant="warning">Owner review required</Badge>;
+  if (value === "production_complete") return <Badge variant="success">Production complete</Badge>;
+  return <StatusBadge value={value} />;
 }
 
 function normalizeFilterValues(value: string | string[] | undefined) {
@@ -132,7 +147,13 @@ export default async function ProductionPage({
   const workflowInstanceByItemId = new Map(workflowInstances.map((instance) => [instance.order_item_id, instance]));
   const stageById = new Map(stages.map((stage) => [stage.id, stage]));
   const workerById = new Map(workers.map((worker) => [worker.id, worker]));
-  const activeLogByStageId = new Map(workLogs.filter((log) => log.status === "in_progress").map((log) => [log.stage_instance_id, log]));
+  const activeWorkerIdsByStage = new Map<string, Set<string>>();
+  for (const log of workLogs) {
+    if (log.status !== "in_progress") continue;
+    const workerIds = activeWorkerIdsByStage.get(log.stage_instance_id) ?? new Set<string>();
+    workerIds.add(log.worker_id);
+    activeWorkerIdsByStage.set(log.stage_instance_id, workerIds);
+  }
   const stageInstancesByWorkflowInstanceId = new Map<string, typeof stageInstances>();
 
   stageInstances.forEach((stageInstance) => {
@@ -155,8 +176,8 @@ export default async function ProductionPage({
     const workflowInstance = workflowInstanceByItemId.get(item.id);
     const currentStage = workflowInstance ? currentStageByWorkflowInstanceId.get(workflowInstance.id) : null;
     const stage = currentStage ? stageById.get(currentStage.stage_master_id) : null;
-    const activeLog = currentStage ? activeLogByStageId.get(currentStage.id) : null;
-    const activeWorker = activeLog ? workerById.get(activeLog.worker_id) : null;
+    const workerIds = currentStage && activeWorkerIdsByStage.get(currentStage.id);
+    const workerNames = workerIds ? Array.from(workerIds, (id) => workerById.get(id)?.name ?? "Assigned worker") : [];
     const itemStageInstances = workflowInstance
       ? (stageInstancesByWorkflowInstanceId.get(workflowInstance.id) ?? []).sort((a, b) => a.sequence_number - b.sequence_number)
       : [];
@@ -169,19 +190,32 @@ export default async function ProductionPage({
     const isAtRisk = dueInDays !== null && dueInDays <= 2 && !isDelivered && !isProductionComplete && !isCancelled;
     const isDelayed = dueInDays !== null && dueInDays < 0 && !isDelivered && !isProductionComplete && !isCancelled;
     const productionHeld = order?.source === "shopify" && holdByOrder.get(order.id) !== false;
+    const isBlocked = currentStage?.status === "blocked" || item.item_status === "blocked";
+    const blocker = currentStage?.status === "blocked" ? currentStage.notes?.trim() : null;
+    const deliveryType = item.delivery_type_override ?? order?.delivery_type;
+    const stageLabel = getCurrentStepLabel(stage?.name, isDelivered, isProductionComplete, Boolean(workflowInstance));
+    const status = isDelivered || isProductionComplete
+      ? item.item_status === "completed" ? "production_complete" : item.item_status
+      : productionHeld ? "production_held"
+      : isBlocked ? "blocked"
+      : currentStage?.status ?? item.item_status;
 
     return {
       item,
       order,
       referenceOrderId: order?.reference_order_id?.trim(),
       customer,
-      productionHeld,
       workflow,
       itemType,
       workflowInstance,
       currentStage,
       stage,
-      activeWorker,
+      workerNames,
+      stageLabel,
+      status,
+      blocker,
+      deliveryLabel: isProductionComplete && order && deliveryType ? deliveryLabels[deliveryType] : null,
+      needsDelivery: isProductionComplete && Boolean(order) && !deliveryType,
       completedStageCount,
       totalStageCount: itemStageInstances.length,
       dueInDays,
@@ -263,12 +297,12 @@ export default async function ProductionPage({
     { value: "ready", label: "Ready", count: readyRows.length },
     { value: "in_progress", label: "In progress", count: inProgressRows.length },
     { value: "blocked", label: "Blocked", count: blockedRows.length },
-    { value: "due_soon", label: "Due soon", count: dueSoonRows.length },
+    { value: "due_soon", label: "Due soon or late", count: dueSoonRows.length },
     { value: "delayed", label: "Delayed", count: delayedRows.length },
     { value: "uninitialized", label: "Uninitialized", count: uninitializedRows.length },
     { value: "delivered", label: "Delivered", count: deliveredRows.length }
   ];
-  const gridClassName = "grid gap-3 lg:grid-cols-[1.2fr_0.9fr_0.9fr_0.85fr_0.85fr_0.75fr_44px]";
+  const listColumns = "lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.75fr)_minmax(0,0.9fr)_minmax(0,1fr)_1rem]";
   const addWorkflowParams = (params: URLSearchParams, workflowIds = selectedWorkflowIds) => {
     workflowIds.forEach((workflowId) => params.append("workflowId", workflowId));
   };
@@ -446,6 +480,9 @@ export default async function ProductionPage({
     { id: "completed", title: "Production complete", sequenceNumber: Number.MAX_SAFE_INTEGER - 1 },
     { id: "delivered", title: "Delivered", sequenceNumber: Number.MAX_SAFE_INTEGER }
   ];
+  const visibleBoardColumns = queueFilter === "completed" || queueFilter === "delivered"
+    ? boardColumns.filter((column) => column.id === queueFilter)
+    : boardColumns;
   const boardRows = filteredRows
     .filter((row) =>
       row.isDelivered ||
@@ -524,14 +561,14 @@ export default async function ProductionPage({
       </nav>
 
       {activeView === "list" ? (
-      <div className="grid gap-5 xl:grid-cols-[1fr_360px]">
-        <Card className="overflow-hidden">
+      <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(16rem,24%)]">
+        <Card className="min-w-0 overflow-hidden">
           <CardHeader>
             <CardTitle>Production queue</CardTitle>
-            <CardDescription>Filtered items across workflow stages and risk states.</CardDescription>
+            <CardDescription>Select a garment to open its workflow.</CardDescription>
           </CardHeader>
           <CardContent className="p-0">
-            <div className={`${gridClassName} border-y px-4 py-3 text-xs font-medium uppercase text-muted-foreground`}>
+            <div className={`hidden gap-3 border-y px-4 py-3 text-xs font-medium uppercase text-muted-foreground lg:grid ${listColumns}`}>
               <span>Item</span>
               <span>Current step</span>
               <span>Progress</span>
@@ -541,58 +578,58 @@ export default async function ProductionPage({
               <span className="sr-only">Open</span>
             </div>
             <div className="divide-y">
-              {filteredRows.map((row) => {
-                const progress = row.totalStageCount ? Math.round((row.completedStageCount / row.totalStageCount) * 100) : 0;
-                const riskStatus = row.isDelayed ? "delayed" : row.isAtRisk ? "at risk" : row.item.item_status;
-
-                return (
+              {filteredRows.map((row) => (
                   <Link
                     key={row.item.id}
                     href={workflowPaneHref(row.item.id)}
-                    className={`${gridClassName} px-4 py-4 text-sm transition-colors hover:bg-muted/40 lg:items-center`}
+                    scroll={false}
+                    className={`grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-2 px-4 py-4 text-sm transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring ${listColumns}`}
                   >
-                    <div className="min-w-0">
-                      <p className="flex items-center gap-2 truncate font-medium"><ItemTypeIcon emoji={row.itemType?.icon_emoji} kind={row.itemType?.icon_kind} name={row.itemType?.icon_name} color={row.itemType?.icon_color} />{row.item.name}</p>
-                      <p className="truncate text-xs text-muted-foreground">
+                    <div className="col-start-1 row-start-1 min-w-0 lg:col-auto lg:row-auto">
+                      <p className="flex items-start gap-2 font-medium">
+                        <ItemTypeIcon emoji={row.itemType?.icon_emoji} kind={row.itemType?.icon_kind} name={row.itemType?.icon_name} color={row.itemType?.icon_color} />
+                        <span className="[overflow-wrap:anywhere]">{row.item.name}</span>
+                      </p>
+                      <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">
                         {row.itemType?.name ?? "Unknown garment"} · {row.customer?.name ?? "Unknown customer"} · {row.workflow?.name ?? "Unknown workflow"}
                       </p>
-                      <p className="sr-only">
-                        {row.customer?.name ?? "Unknown customer"} · {row.workflow?.name ?? "Unknown workflow"}
-                      </p>
                     </div>
-                    <div className="min-w-0">
-                      <p className="truncate font-medium">{getCurrentStepLabel(row.stage?.name, row.isDelivered, row.isProductionComplete)}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {row.currentStage?.status.replace("_", " ") ?? "No active step"}
-                      </p>
+                    <div className="col-span-2 row-start-3 min-w-0 space-y-1 lg:col-auto lg:row-auto">
+                      <p className="font-medium [overflow-wrap:anywhere]">{row.stageLabel}</p>
+                      {row.currentStage && !row.isProductionComplete && !row.isDelivered && (
+                        <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{row.workerNames.join(", ") || "Worker unassigned"}</p>
+                      )}
+                      {row.blocker && row.status === "blocked" && (
+                        <p className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]" title={row.blocker}>{row.blocker}</p>
+                      )}
                     </div>
-                    <div className="space-y-2">
-                      <div className="h-2 rounded-full bg-muted">
-                        <div className="h-2 rounded-full bg-primary" style={{ width: `${progress}%` }} />
-                      </div>
-                      <p className="text-xs text-muted-foreground">
-                        {row.completedStageCount}/{row.totalStageCount || 0} stages
-                      </p>
+                    <div className="col-span-2 row-start-5 min-w-0 lg:col-auto lg:row-auto">
+                      <ProductionProgress completed={row.completedStageCount} total={row.totalStageCount} />
                     </div>
-                    <div>
+                    <div className="col-start-2 row-start-4 min-w-0 text-right lg:col-auto lg:row-auto lg:text-left">
                       <p className={row.isDelayed ? "font-medium text-destructive" : row.isAtRisk ? "font-medium text-amber-700" : "font-medium"}>
-                        {getDueLabel(row.dueInDays)}
+                        {row.isDelivered || row.isProductionComplete ? formatDate(row.item.expected_completion_date) : getDueLabel(row.dueInDays)}
                       </p>
-                      <p className="text-xs text-muted-foreground">{formatDate(row.item.expected_completion_date)}</p>
+                      {!row.isDelivered && !row.isProductionComplete && row.item.expected_completion_date && (
+                        <p className="text-xs text-muted-foreground">{formatDate(row.item.expected_completion_date)}</p>
+                      )}
                     </div>
-                    <StatusBadge value={riskStatus} />
-                    <div className="min-w-0">
+                    <div className="col-start-1 row-start-4 min-w-0 justify-self-start space-y-1 lg:col-auto lg:row-auto">
+                      <ProductionStatus value={row.status} />
+                      {row.needsDelivery && <p className="text-xs font-medium text-amber-800 dark:text-amber-300">Delivery not assigned</p>}
+                      {row.deliveryLabel && <p className="text-xs text-muted-foreground">{row.deliveryLabel}</p>}
+                    </div>
+                    <div className="col-span-2 row-start-2 flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs lg:col-auto lg:row-auto lg:block lg:text-sm">
                       {row.referenceOrderId && (
                         <p className="font-medium [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
                       )}
                       <p className="text-muted-foreground">{row.order?.order_number ?? "Unknown"}</p>
                     </div>
-                    <div className="hidden justify-end lg:flex">
-                      <ArrowUpRight className="h-4 w-4 text-muted-foreground" />
+                    <div className="col-start-2 row-start-1 justify-self-end lg:col-auto lg:row-auto">
+                      <ArrowUpRight className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
                     </div>
                   </Link>
-                );
-              })}
+              ))}
             </div>
             {!filteredRows.length ? (
               <div className="p-8 text-center">
@@ -611,10 +648,10 @@ export default async function ProductionPage({
             </CardHeader>
             <CardContent className="space-y-3">
               {attentionRows.slice(0, 8).map((row) => {
-                const attentionStatus = row.isDelayed
-                  ? "delayed"
-                  : row.currentStage?.status === "blocked" || row.item.item_status === "blocked"
-                    ? "blocked"
+                const attentionStatus = row.status === "production_held" || row.status === "blocked"
+                  ? row.status
+                  : row.isDelayed
+                    ? "delayed"
                     : row.currentStage?.status === "ready_to_start"
                       ? "ready_to_start"
                       : "order blocked";
@@ -623,25 +660,32 @@ export default async function ProductionPage({
                   <Link
                     key={`${row.item.id}-${attentionStatus}`}
                     href={workflowPaneHref(row.item.id)}
-                    className="block rounded-md border p-3 transition-colors hover:bg-muted/40"
+                    scroll={false}
+                    className="block space-y-2 rounded-md border p-3 transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                   >
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">{row.item.name}</p>
-                        {row.referenceOrderId && (
-                          <p className="text-sm font-medium [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
-                        )}
-                        <p className="truncate text-sm text-muted-foreground">
-                          {row.order?.order_number ?? "Unknown order"} · {getCurrentStepLabel(row.stage?.name, row.isDelivered, row.isProductionComplete)}
-                        </p>
+                    <div className="min-w-0">
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="line-clamp-2 min-w-0 font-medium [overflow-wrap:anywhere]" title={row.item.name}>{row.item.name}</p>
+                        <ArrowUpRight className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       </div>
-                      <StatusBadge value={attentionStatus} />
+                      {row.referenceOrderId && (
+                        <p className="text-sm font-medium [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
+                      )}
+                      <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
+                        {row.order?.order_number ?? "Unknown order"} · {row.stageLabel}
+                      </p>
                     </div>
-                    <p className="mt-2 text-xs text-muted-foreground">
-                      {attentionStatus === "order blocked"
-                        ? "Another item in this order is not ready yet"
-                        : `${getDueLabel(row.dueInDays)} · ${formatDate(row.item.expected_completion_date)}`}
-                    </p>
+                    <div><ProductionStatus value={attentionStatus} /></div>
+                    {attentionStatus === "order blocked" ? (
+                      <p className="text-xs text-muted-foreground">Another item in this order is not ready yet</p>
+                    ) : (
+                      <div className="space-y-1 text-xs text-muted-foreground">
+                        {attentionStatus === "blocked" && row.blocker && (
+                          <p className="line-clamp-2 [overflow-wrap:anywhere]" title={row.blocker}>{row.blocker}</p>
+                        )}
+                        <p>{getDueLabel(row.dueInDays)}{row.item.expected_completion_date && ` · ${formatDate(row.item.expected_completion_date)}`}</p>
+                      </div>
+                    )}
                   </Link>
                 );
               })}
@@ -653,16 +697,18 @@ export default async function ProductionPage({
         </div>
       </div>
       ) : (
-        <div className="overflow-x-auto rounded-[14px] border bg-muted/20 p-3">
+        <div className="min-w-0 overflow-x-auto rounded-[14px] border bg-muted/20 p-3" aria-label="Production board" role="region">
           <div className="flex min-w-max gap-3">
-            {boardColumns.map((column) => {
+            {visibleBoardColumns.map((column) => {
               const columnRows = rowsByBoardColumnId.get(column.id) ?? [];
               const readyCount = columnRows.filter((row) => row.currentStage?.status === "ready_to_start").length;
               const inProgressCount = columnRows.filter((row) => row.currentStage?.status === "in_progress").length;
               const delayedCount = columnRows.filter((row) => row.isDelayed).length;
+              const blockedCount = columnRows.filter((row) => row.status === "blocked").length;
+              const showsStageCounts = !["uninitialized", "completed", "delivered"].includes(column.id);
 
               return (
-                <section key={column.id} className="flex max-h-[calc(100vh-260px)] w-[320px] flex-col rounded-[12px] border bg-background shadow-sm">
+                <section key={column.id} className="flex max-h-[calc(100dvh-11rem)] min-h-64 w-[min(20rem,calc(100vw-4rem))] shrink-0 flex-col rounded-[12px] border bg-background sm:max-h-[calc(100dvh-16rem)]">
                   <div className="border-b p-3">
                     <div className="flex items-center justify-between gap-3">
                       <div className="min-w-0">
@@ -671,7 +717,7 @@ export default async function ProductionPage({
                           <h3 className="truncate text-sm font-semibold">{column.title}</h3>
                           <span className="text-sm text-muted-foreground">{columnRows.length}</span>
                         </div>
-                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        {showsStageCounts && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                           <span className="inline-flex items-center gap-1">
                             <Circle className="h-3 w-3" />
                             {readyCount} ready
@@ -686,64 +732,60 @@ export default async function ProductionPage({
                               {delayedCount} late
                             </span>
                           ) : null}
-                        </div>
+                          {blockedCount > 0 && <span>{blockedCount} blocked</span>}
+                        </div>}
                       </div>
                     </div>
                   </div>
                   <div className="flex-1 space-y-3 overflow-y-auto p-3">
-                    {columnRows.map((row) => {
-                      const dueProgress = getDueProgress(row.dueInDays);
-                      const status = row.isDelivered ? "delivered" : row.isProductionComplete ? "completed" : row.currentStage?.status ?? row.item.item_status;
-
-                      return (
+                    {columnRows.map((row) => (
                         <Link
                           key={row.item.id}
                           href={workflowPaneHref(row.item.id)}
-                          className={`block rounded-[10px] border p-3 shadow-sm transition-colors hover:bg-muted/40 ${
-                            row.isDelayed ? "border-destructive/40 bg-destructive/5" : "bg-card"
-                          }`}
+                          scroll={false}
+                          className="block space-y-2 rounded-[10px] border bg-card p-3 transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                {row.isDelayed ? <span className="h-2 w-2 rounded-full bg-destructive" aria-label="Delayed" /> : null}
-                                <ItemTypeIcon emoji={row.itemType?.icon_emoji} kind={row.itemType?.icon_kind} name={row.itemType?.icon_name} color={row.itemType?.icon_color} />
-                                <p className="line-clamp-2 text-sm font-semibold leading-snug">{row.item.name}</p>
-                              </div>
-                            </div>
-                            <StatusBadge value={status} />
+                          <div className="flex items-start gap-2">
+                            <ItemTypeIcon emoji={row.itemType?.icon_emoji} kind={row.itemType?.icon_kind} name={row.itemType?.icon_name} color={row.itemType?.icon_color} />
+                            <p className="min-w-0 flex-1 text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{row.item.name}</p>
+                            <ArrowUpRight className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                           </div>
-                          <div className="mt-2 space-y-2">
-                            <div className="flex items-center justify-between gap-3 text-xs">
-                              <span className={row.isDelayed ? "font-medium text-destructive" : "text-muted-foreground"}>{getDueLabel(row.dueInDays)}</span>
-                              <span className="text-muted-foreground">{row.dueInDays ?? "-"}</span>
-                            </div>
-                            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                              <div className={`h-full rounded-full ${row.isDelayed ? "bg-destructive" : row.isAtRisk ? "bg-amber-500" : "bg-foreground"}`} style={{ width: `${dueProgress}%` }} />
-                            </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <ProductionStatus value={row.status} />
+                            {!row.isProductionComplete && !row.isDelivered && (
+                              <span className={row.isDelayed ? "font-medium text-destructive" : row.isAtRisk ? "font-medium text-amber-700" : "text-muted-foreground"}>
+                                {getDueLabel(row.dueInDays)}
+                              </span>
+                            )}
                           </div>
-                          <div className="mt-2 min-w-0 text-xs text-muted-foreground">
+                          {row.blocker && row.status === "blocked" && (
+                            <p className="line-clamp-2 text-xs text-muted-foreground [overflow-wrap:anywhere]" title={row.blocker}>{row.blocker}</p>
+                          )}
+                          {row.needsDelivery && <p className="text-xs font-medium text-amber-800 dark:text-amber-300">Delivery not assigned</p>}
+                          {row.deliveryLabel && <p className="text-xs text-muted-foreground">{row.deliveryLabel}</p>}
+                          {row.totalStageCount > 0 && <ProductionProgress completed={row.completedStageCount} total={row.totalStageCount} />}
+                          <div className="min-w-0 text-xs text-muted-foreground">
                             {row.referenceOrderId && (
                               <p className="font-medium text-foreground [overflow-wrap:anywhere]">Ref {row.referenceOrderId}</p>
                             )}
-                            <p className="truncate">
+                            <p className="[overflow-wrap:anywhere]">
                               {row.order?.order_number ?? "Unknown"} · {row.customer?.name ?? "Unknown customer"}
                             </p>
-                            {row.productionHeld ? <p className="mt-1 font-medium text-destructive">Production held · owner review</p> : null}
-                            <div className="mt-1 flex min-w-0 items-center gap-3">
-                              <span className="inline-flex min-w-0 items-center gap-1">
-                                <UserRound className="h-3.5 w-3.5 shrink-0" />
-                                <span className="truncate">{row.activeWorker?.name ?? "None"}</span>
-                              </span>
-                              <span className="inline-flex min-w-0 items-center gap-1">
+                            <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+                              {row.currentStage && !row.isProductionComplete && !row.isDelivered && (
+                                <span className="inline-flex min-w-0 items-start gap-1">
+                                  <UserRound className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="[overflow-wrap:anywhere]">{row.workerNames.join(", ") || "Worker unassigned"}</span>
+                                </span>
+                              )}
+                              <span className="inline-flex min-w-0 items-start gap-1">
                                 <GitBranch className="h-3.5 w-3.5 shrink-0" />
-                                <span className="truncate">{row.workflow?.name ?? "Unknown workflow"}</span>
+                                <span className="[overflow-wrap:anywhere]">{row.workflow?.name ?? "Unknown workflow"}</span>
                               </span>
                             </div>
                           </div>
                         </Link>
-                      );
-                    })}
+                    ))}
                     {!columnRows.length ? (
                       <div className="rounded-[10px] border border-dashed p-4 text-center text-sm text-muted-foreground">
                         No items
@@ -758,7 +800,7 @@ export default async function ProductionPage({
       )}
       {selectedWorkflowData ? (
         <div className="fixed inset-0 z-50 flex justify-end p-4">
-          <Link href={closePaneHref} aria-label="Close workflow pane" className="absolute inset-0 cursor-default bg-black/30" />
+          <Link href={closePaneHref} scroll={false} aria-label="Close workflow pane" className="absolute inset-0 cursor-default bg-black/30" />
           <div className="relative z-10 h-full w-full max-w-5xl overflow-y-auto rounded-[14px] border bg-background p-5 shadow-2xl">
             <div className="mb-4 flex items-start justify-between gap-4">
               <div>
@@ -766,7 +808,7 @@ export default async function ProductionPage({
                 {search && <p className="mt-1 break-words text-sm text-muted-foreground">Search · {search}</p>}
               </div>
               <Button asChild type="button" variant="ghost" size="icon" aria-label="Close">
-                <Link href={closePaneHref}>
+              <Link href={closePaneHref} scroll={false}>
                   <X className="h-4 w-4" />
                 </Link>
               </Button>

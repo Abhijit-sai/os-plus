@@ -51,6 +51,8 @@ for (const order of result.orders) {
 assert.equal(result.customers.length, 2, "Load only referenced customers rather than the directory");
 assert.ok(queried.some((call) => call.table === "operational_orders"), "Board must use the released-only operational order view");
 assert.ok(queried.some((call) => call.table === "operational_orders" && call.columns.split(",").map((column) => column.trim()).includes("reference_order_id")), "Load the external order reference in the tenant-scoped production projection");
+assert.ok(queried.some((call) => call.table === "operational_orders" && call.columns.split(",").map((column) => column.trim()).includes("delivery_type")), "Load the saved delivery method in the tenant-scoped production projection");
+assert.ok(queried.some((call) => call.table === "item_stage_instances" && call.columns.split(",").map((column) => column.trim()).includes("notes")), "Load the recorded stage blocker in the tenant-scoped production projection");
 assert.equal(queried.some((call) => call.table === "orders"), false, "No unguarded raw-order read");
 assert.ok(queried.filter((call) => call.table === "operational_orders").every((call) => call.filters.some(([kind, field]) => kind === "in" && field === "id")), "Displayed items determine the bounded order lookup");
 assert.ok(queried.filter((call) => call.table === "customers").every((call) => call.filters.some(([kind, field]) => kind === "in" && field === "id")), "Displayed orders determine the bounded customer lookup");

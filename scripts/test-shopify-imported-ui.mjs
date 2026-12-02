@@ -120,7 +120,7 @@ test('the production list and board find items by Shopify reference or internal 
   };
   const noop = () => null;
   const { default: Page } = load('../src/app/(tenant)/production/page.tsx', {
-    'next/link': { __esModule: true, default: ({ children, ...props }) => React.createElement('a', props, children) },
+    'next/link': { __esModule: true, default: ({ children, scroll, ...props }) => React.createElement('a', props, children) },
     'lucide-react': { AlertCircle: noop, ArrowUpRight: noop, Circle: noop, GitBranch: noop, PlayCircle: noop, UserRound: noop, X: noop },
     '@/features/production/queries': { getProductionPageData: async () => data },
     '@/lib/permissions/roles': { hasPermission },
@@ -130,6 +130,7 @@ test('the production list and board find items by Shopify reference or internal 
     '@/components/production/production-filter-bar': { ProductionFilterBar: noop },
     '@/components/production/item-workflow-panel': { ItemWorkflowPanel: noop },
     '@/components/ui/button': { Button: noop },
+    '@/components/ui/badge': { Badge: noop },
     '@/components/ui/card': cards,
   });
   for (const view of ['list', 'board']) {

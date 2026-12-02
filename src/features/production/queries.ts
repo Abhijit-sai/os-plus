@@ -57,7 +57,7 @@ export async function getProductionPageData(filters: { itemTypeIds: string[]; wo
   const itemIds = items.data.map((item) => item.id);
   const orderIds = [...new Set((items.data ?? []).map((item) => item.order_id))];
   const orders = orderIds.length
-    ? await readProductionReferences(orderIds, (ids, from, to) => supabase.from("operational_orders").select("id, order_number, reference_order_id, customer_id, source").eq("tenant_id", context.tenant.id).in("id", ids).is("deleted_at", null).order("id").range(from, to))
+    ? await readProductionReferences(orderIds, (ids, from, to) => supabase.from("operational_orders").select("id, order_number, reference_order_id, customer_id, source, delivery_type").eq("tenant_id", context.tenant.id).in("id", ids).is("deleted_at", null).order("id").range(from, to))
     : { data: [], error: null };
   const customerIds = [...new Set((orders.data ?? []).map((order) => order.customer_id))];
 
@@ -81,7 +81,7 @@ export async function getProductionPageData(filters: { itemTypeIds: string[]; wo
       .is("deleted_at", null).in("order_item_id", ids).order("id").range(from, to)),
     readProductionReferences(itemIds, (ids, from, to) => supabase
       .from("item_stage_instances")
-      .select("id, tenant_id, workflow_instance_id, order_item_id, stage_master_id, sequence_number, status, started_at, completed_at, planned_start_at, planned_end_at")
+      .select("id, tenant_id, workflow_instance_id, order_item_id, stage_master_id, sequence_number, status, started_at, completed_at, planned_start_at, planned_end_at, notes")
       .eq("tenant_id", context.tenant.id)
       .is("deleted_at", null).in("order_item_id", ids).order("id").range(from, to)),
     supabase.from("stage_master").select("id, name").eq("tenant_id", context.tenant.id).is("deleted_at", null),

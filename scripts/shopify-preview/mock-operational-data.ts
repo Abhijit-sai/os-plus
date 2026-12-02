@@ -54,10 +54,43 @@ export async function getProductionItemPageData(itemId: string) {
 }
 
 export async function getProductionPageData() {
-  const item = await getProductionItemPageData("ready");
-  return { context, items: [item.item, line], orders: [imported, order], customers: [buyer], itemTypes: [itemType],
-    workflows: [workflow], workflowStages: [], workflowInstances: [item.workflowInstance], stageInstances: item.stageInstances,
-    stages: item.stages, workLogs: [], workers: [], shopifySummaries: [] };
+  const details = await Promise.all(["ready", "running", "blocked", "held", "pickup", "dispatch", "completed", "delivered"].map(getProductionItemPageData));
+  const [ready, running, blocked, held, pickup, dispatch, completed, delivered] = details;
+  const heldOrder = { ...imported, id: "fixture-held", reference_order_id: "PT-2420" };
+  const deliveryOrder = { ...imported, id: "fixture-delivery", reference_order_id: "PT-2421" };
+  const assistant = { id: "assistant", name: "Fictional Assistant" };
+  const items = [
+    { ...ready.item, item_status: "not_started", expected_completion_date: null },
+    { ...line, id: running.item.id, item_status: "in_production" },
+    { ...blocked.item, name: "Embroidered kurta with a long custom name that wraps on smaller screens", order_id: order.id, expected_completion_date: "2020-01-01" },
+    { ...held.item, name: "Hold for Shopify review", order_id: heldOrder.id },
+    { ...pickup.item, name: "Cotton trousers", order_id: order.id, item_status: "ready_for_pickup", expected_completion_date: "2020-01-01" },
+    { ...dispatch.item, name: "Linen blazer", order_id: order.id, item_status: "ready_for_dispatch", delivery_type_override: "courier" },
+    { ...completed.item, name: "Silk waistcoat", order_id: deliveryOrder.id, item_status: "completed" },
+    { ...delivered.item, name: "Delivered jacket", order_id: order.id, item_status: "delivered" },
+  ];
+  const finishedIds = new Set([pickup.item.id, dispatch.item.id, completed.item.id, delivered.item.id]);
+  const workflowInstances = details.map(({ item, workflowInstance }) => ({
+    ...workflowInstance,
+    id: item.id + "-flow",
+    current_stage_instance_id: finishedIds.has(item.id) ? null : item.id + "-" + workflowInstance.current_stage_instance_id
+  }));
+  const stageInstances = details.flatMap(({ item, stageInstances }) => stageInstances.map((row) => ({
+    ...row,
+    id: item.id + "-" + row.id,
+    workflow_instance_id: item.id + "-flow",
+    status: finishedIds.has(item.id) ? "completed" : row.status
+  })));
+  const workLogs = running.workLogs.flatMap((log) => [
+    { ...log, stage_instance_id: running.item.id + "-" + log.stage_instance_id },
+    { ...log, id: "assistant-log", worker_id: assistant.id, stage_instance_id: running.item.id + "-" + log.stage_instance_id }
+  ]);
+  return { context, items, orders: [imported, order, heldOrder, deliveryOrder], customers: [buyer], itemTypes: [itemType],
+    workflows: [workflow], workflowStages: ready.stages.map((stage, index) => ({
+      workflow_id: workflow.id, stage_master_id: stage.id, sequence_number: index + 1
+    })), workflowInstances, stageInstances,
+    stages: ready.stages, workLogs, workers: [worker, assistant],
+    shopifySummaries: [{ orderId: imported.id, held: false }, { orderId: heldOrder.id, held: true }, { orderId: deliveryOrder.id, held: false }] };
 }
 
 export async function getOrderDetailPageData(orderId: string) {
