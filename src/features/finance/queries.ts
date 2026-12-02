@@ -3,12 +3,80 @@ import "server-only";
 import { assertPermission } from "@/lib/permissions/roles";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/server";
 import { requireTenantContext } from "@/lib/tenant/context";
+import type { Order } from "@/types/database";
 
 type FinancePageDataOptions = {
   gstEndDate?: string;
   gstIncludeNonGst?: boolean;
   gstStartDate?: string;
+  orderReceivablesSearch?: string;
 };
+
+type ReceivableOrder = Pick<Order,
+  "id" | "order_number" | "reference_order_id" | "customer_id" |
+  "amount_paid" | "total_amount" | "payment_status" | "promised_delivery_date"
+>;
+
+function normalizeSearch(value: string) {
+  return value.toLowerCase().trim().replace(/\s+/g, " ");
+}
+
+function normalizeReference(value: string) {
+  return value.toLowerCase().replace(/[\s#-]+/g, "");
+}
+
+async function readOrderReceivables(
+  supabase: ReturnType<typeof createSupabaseServiceRoleClient>,
+  tenantId: string,
+  recentOrders: ReceivableOrder[],
+  search: string,
+) {
+  const term = normalizeSearch(search);
+  const referenceTerm = normalizeReference(term);
+  const results = [];
+  const pageSize = 100;
+  for (let offset = 0; ; offset += pageSize) {
+    let orders: ReceivableOrder[] = recentOrders;
+    if (term) {
+      const batch = await supabase
+        .from("local_operational_orders")
+        .select("id, order_number, reference_order_id, customer_id, amount_paid, total_amount, payment_status, promised_delivery_date")
+        .eq("tenant_id", tenantId)
+        .is("deleted_at", null)
+        .gt("total_amount", 0)
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false })
+        .range(offset, offset + pageSize - 1);
+      if (batch.error) throw new Error(`Unable to search order receivables: ${batch.error.message}`);
+      orders = batch.data ?? [];
+    }
+
+    const balances = orders
+      .map((order) => ({ order, outstanding: order.total_amount - order.amount_paid }))
+      .filter(({ outstanding }) => outstanding > 0);
+    const customerIds = [...new Set(balances.map(({ order }) => order.customer_id))];
+    const customers = customerIds.length ? await supabase
+      .from("customers")
+      .select("id, name")
+      .eq("tenant_id", tenantId)
+      .in("id", customerIds)
+      .is("deleted_at", null) : { data: [], error: null };
+    if (customers.error) throw new Error(`Unable to load receivables customers: ${customers.error.message}`);
+
+    const customerById = new Map((customers.data ?? []).map(({ id, name }) => [id, name]));
+    for (const balance of balances) {
+      const { order } = balance;
+      const customerName = customerById.get(order.customer_id)?.trim() || null;
+      const matches = !term || normalizeSearch(customerName ?? "").includes(term)
+        || [order.order_number, order.reference_order_id].some((reference) =>
+          referenceTerm && reference && normalizeReference(reference).includes(referenceTerm));
+      if (matches) results.push({ ...balance, customerName });
+      if (results.length > pageSize) return { rows: results.slice(0, pageSize), hasMore: true };
+    }
+
+    if (!term || orders.length < pageSize) return { rows: results, hasMore: false };
+  }
+}
 
 export async function getGstReportData({
   endDate,
@@ -157,6 +225,10 @@ export async function getFinancePageData(options: FinancePageDataOptions = {}) {
     }
   }
 
+  const orderReceivables = options.orderReceivablesSearch === undefined ? null : await readOrderReceivables(
+    supabase, context.tenant.id, orders.data ?? [], options.orderReceivablesSearch,
+  );
+
   return {
     context,
     expenses: expenses.data ?? [],
@@ -164,6 +236,7 @@ export async function getFinancePageData(options: FinancePageDataOptions = {}) {
     expenseCategories: expenseCategories.data ?? [],
     paymentModes: paymentModes.data ?? [],
     orderPayments: orderPayments.data ?? [],
+    orderReceivables,
     orders: orders.data ?? [],
     salaryPayments: (workerLedger.data ?? []).filter(
       (entry) => entry.transaction_type === "salary_paid" && !entry.reversed_at,

@@ -285,21 +285,22 @@ test('uncertain or partial order saves require reconciliation and never expose d
  }
 });
 
-function pageQueryHarness() {
+function pageQueryHarness(fixtures = {}) {
  const tenant='fixture-tenant';
  const items=Array.from({length:1205},(_,i)=>({id:`item-${String(i).padStart(4,'0')}`,tenant_id:tenant,order_id:'order',item_status:i===1204?'delivered':'in_production'}));
  const stages=items.flatMap(item=>Array.from({length:2},(_,n)=>({id:`${item.id}-stage-${n}`,tenant_id:tenant,order_item_id:item.id})));
  const calls=[];
  class Query {
   constructor(table){this.table=table;this.filters=[];this.start=0;this.end=999;}
-  select(){return this;}eq(field,value){this.filters.push([field,value]);return this;}is(){return this;}order(){return this;}
+  select(){return this;}eq(field,value){this.filters.push([field,value]);return this;}is(field,value){this.filters.push([field,value]);return this;}order(){return this;}
   in(field,values){this.filters.push([field,values]);return this;}
+  gt(field,value){this.filters.push([field,value,'gt']);return this;}
   limit(n){this.end=n-1;return this;}range(from,to){this.start=from;this.end=to;return this;}
   then(ok,bad){
    calls.push({table:this.table,filters:this.filters});
    assert.ok(this.filters.some(([field,value])=>field==='tenant_id'&&value===tenant),'Every page must be tenant-scoped');
-   let rows=['operational_order_items','order_items'].includes(this.table)?items:this.table==='item_stage_instances'?stages:this.table==='operational_orders'?[{id:'order',tenant_id:tenant,customer_id:'customer',source:'walk_in'}]:this.table==='customers'?[{id:'customer',tenant_id:tenant,name:'Fictional buyer'}]:[];
-   for(const [field,value] of this.filters)rows=rows.filter(row=>Array.isArray(value)?value.includes(row[field]):row[field]===value);
+   let rows=fixtures[this.table] ?? (['operational_order_items','order_items'].includes(this.table)?items:this.table==='item_stage_instances'?stages:this.table==='operational_orders'?[{id:'order',tenant_id:tenant,customer_id:'customer',source:'walk_in'}]:this.table==='customers'?[{id:'customer',tenant_id:tenant,name:'Fictional buyer'}]:[]);
+   for(const [field,value,op] of this.filters)rows=rows.filter(row=>op==='gt'?row[field]>value:Array.isArray(value)?value.includes(row[field]):(row[field]??null)===value);
    return Promise.resolve({data:rows.slice(this.start,Math.min(this.end+1,this.start+1000)),error:null}).then(ok,bad);
   }
  }
@@ -322,6 +323,46 @@ test('production retains older delivered products and every related stage beyond
 test('dashboard product metrics read beyond the newest 200 items',async()=>{
  const h=pageQueryHarness();const queries=load('src/features/dashboard/queries.ts',h.imports);
  const data=await queries.getDashboardPageData();assert.equal(data.items.length,1205);assert.equal(data.items.at(-1).item_status,'delivered');
+});
+test('receivables search finds older positive balances by customer, reference or ID within the local tenant ledger', async () => {
+ const tenant = 'fixture-tenant';
+ const order = { id: 'older', tenant_id: tenant, customer_id: 'shopper', order_number: 'ORD-321',
+  reference_order_id: 'PT-7890', total_amount: 500.75, amount_paid: 200, payment_status: 'partially_paid' };
+ const fixtures = {
+  local_operational_orders: [
+   ...Array.from({ length: 205 }, (_, i) => ({ ...order, id: `recent-${i}`,
+    amount_paid: order.total_amount, order_number: `RECENT-${i}`, reference_order_id: null })),
+   order,
+   { ...order, id: 'other-tenant', tenant_id: 'unrelated' },
+   { ...order, id: 'deleted', deleted_at: '2026-12-01' },
+   { ...order, id: 'missing-customer', customer_id: 'deleted-customer', order_number: 'ORD-456', reference_order_id: null },
+  ],
+  customers: [
+   { id: 'shopper', name: "Nia D'Souza", tenant_id: tenant },
+   { id: 'deleted-customer', name: 'Private fixture', tenant_id: tenant, deleted_at: '2026-12-01' },
+  ],
+ };
+ const h = pageQueryHarness(fixtures);
+ const queries = load('src/features/finance/queries.ts', h.imports);
+ const withoutSearch = await queries.getFinancePageData();
+ assert.equal(withoutSearch.orderReceivables, null);
+ assert.ok(h.calls.every(({ table }) => table !== 'customers'));
+ const recentOnly = await queries.getFinancePageData({ orderReceivablesSearch: '' });
+ assert.equal(recentOnly.orderReceivables.rows.length, 0);
+ for (const search of ["  nIA   d'souza  ", '#pt 7890', 'ord-321']) {
+  const data = await queries.getFinancePageData({ orderReceivablesSearch: search });
+  assert.equal(data.orders.length, 100, 'Search must not change the existing Finance totals dataset');
+  const { rows, hasMore } = data.orderReceivables;
+  assert.equal(hasMore, false);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].order.id, 'older');
+  assert.equal(rows[0].customerName, "Nia D'Souza");
+  assert.equal(rows[0].outstanding, 300.75);
+ }
+ const missingCustomer = await queries.getFinancePageData({ orderReceivablesSearch: 'ord-456' });
+ assert.equal(missingCustomer.orderReceivables.rows[0].customerName, null);
+ const literal = await queries.getFinancePageData({ orderReceivablesSearch: '%' });
+ assert.equal(literal.orderReceivables.rows.length, 0);
 });
 test('legacy completion uses explicit final status for both completion and correction callers',async()=>{
  const path='src/features/production/actions.ts';

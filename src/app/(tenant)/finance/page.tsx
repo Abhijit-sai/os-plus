@@ -1,6 +1,6 @@
 import Link from "next/link";
 import type React from "react";
-import { Download, Pencil, Plus, ReceiptText } from "lucide-react";
+import { Download, Pencil, Plus, ReceiptText, Search } from "lucide-react";
 
 import {
   createExpenseAction,
@@ -58,6 +58,9 @@ type FinanceTab =
 type RangeKey = "today" | "week" | "mtd" | "ytd" | "custom";
 type GstReportData = NonNullable<
   Awaited<ReturnType<typeof getFinancePageData>>["gstReport"]
+>;
+type OrderReceivables = NonNullable<
+  Awaited<ReturnType<typeof getFinancePageData>>["orderReceivables"]
 >;
 type FinanceOrder = {
   id: string;
@@ -133,11 +136,11 @@ function formatDate(date: string | null) {
   }).format(new Date(`${date}T00:00:00`));
 }
 
-function formatMoney(amount: number) {
+function formatMoney(amount: number, maximumFractionDigits = 0) {
   return new Intl.NumberFormat("en-IN", {
     style: "currency",
     currency: "INR",
-    maximumFractionDigits: 0,
+    maximumFractionDigits,
   }).format(amount);
 }
 
@@ -257,18 +260,22 @@ function FinanceDialogButton({
 
 function buildFinanceHref({
   gstIncludeNonGst,
+  q,
   tab,
   range,
   start,
   end,
 }: {
   gstIncludeNonGst?: boolean;
+  q?: string;
   tab: FinanceTab;
   range: RangeKey;
   start?: string;
   end?: string;
 }) {
   const params = new URLSearchParams({ tab, range });
+
+  if (tab === "receivables" && q) params.set("q", q);
 
   if (tab === "gst" && gstIncludeNonGst) {
     params.set("gstIncludeNonGst", "true");
@@ -918,47 +925,99 @@ function CashMovementList({
 }
 
 function OrderReceivablesTable({
-  orderReceivables,
+  receivables,
+  search,
+  range,
+  start,
+  end,
+  orderAction,
 }: {
-  orderReceivables: Array<{ order: FinanceOrder; outstanding: number }>;
+  receivables: OrderReceivables;
+  search: string;
+  range: RangeKey;
+  start?: string;
+  end?: string;
+  orderAction?: "Record payment" | "View order";
 }) {
   return (
-    <Card>
+    <Card aria-labelledby="order-receivables-heading">
       <CardHeader>
-        <CardTitle>Order Receivables</CardTitle>
+        <CardTitle id="order-receivables-heading">Order receivables</CardTitle>
         <CardDescription>
-          Derived automatically from order total minus actual order payments.
+          Balances to collect in OS PLUS.
         </CardDescription>
+        <form action="/finance" role="search" aria-label="Search order receivables" className="space-y-2 pt-2">
+          <input type="hidden" name="tab" value="receivables" />
+          <input type="hidden" name="range" value={range} />
+          {range === "custom" && start && <input type="hidden" name="start" value={start} />}
+          {range === "custom" && end && <input type="hidden" name="end" value={end} />}
+          <Label htmlFor="receivables-search">Find an order</Label>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              key={search}
+              id="receivables-search"
+              type="search"
+              name="q"
+              defaultValue={search}
+              placeholder="Customer, reference, or order number"
+              className="min-w-0 flex-1 basis-44"
+            />
+            <Button type="submit" variant="outline" className="gap-2">
+              <Search className="size-4" aria-hidden="true" />
+              Search
+            </Button>
+            {search && (
+              <Button asChild variant="ghost">
+                <Link href={buildFinanceHref({ tab: "receivables", range, start, end })}>Clear</Link>
+              </Button>
+            )}
+          </div>
+        </form>
       </CardHeader>
-      <CardContent className="p-0">
-        <div className="divide-y">
-          {orderReceivables.map(({ order, outstanding }) => (
-            <div key={order.id} className="px-4 py-3">
-              <div className="grid gap-3 md:grid-cols-[1fr_150px] md:items-center">
-                <div>
-                  <p className="font-medium">{order.order_number}</p>
-                  <p className="text-sm text-muted-foreground">
-                    {order.payment_status.replace("_", " ")} · Paid{" "}
-                    {formatMoney(order.amount_paid)} of{" "}
-                    {formatMoney(order.total_amount)} · Promised{" "}
-                    {formatDate(order.promised_delivery_date)}
-                  </p>
-                </div>
-                <div className="text-left md:text-right">
-                  <p className="font-semibold">{formatMoney(outstanding)}</p>
-                  <Button asChild size="sm" variant="outline">
-                    <Link href={`/orders/${order.id}`}>Record payment</Link>
-                  </Button>
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-        {!orderReceivables.length ? (
-          <p className="p-4 text-sm text-muted-foreground">
-            No unpaid order balances.
+      <CardContent className="border-t p-0">
+        {receivables.hasMore && (
+          <p className="border-b px-4 py-3 text-sm text-muted-foreground">
+            Showing the first {receivables.rows.length} matches. Refine your search to narrow the list.
           </p>
-        ) : null}
+        )}
+        <ul className="divide-y">
+          {receivables.rows.map(({ order, outstanding, customerName }) => (
+            <li key={order.id} className="grid items-start gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="min-w-0 space-y-1">
+                <p className="font-semibold [overflow-wrap:anywhere]">{customerName ?? "Customer unavailable"}</p>
+                <p className="flex flex-wrap gap-x-2 text-sm [overflow-wrap:anywhere]">
+                  {order.reference_order_id?.trim() && <span className="font-medium">Ref {order.reference_order_id.trim()}</span>}
+                  <span className="text-muted-foreground">{order.order_number}</span>
+                </p>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-1 text-xs text-muted-foreground">
+                  <StatusBadge value={order.payment_status} />
+                  <span className="tabular-nums">Paid {formatMoney(order.amount_paid, 2)} of {formatMoney(order.total_amount, 2)}</span>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {order.promised_delivery_date ? `Promised ${formatDate(order.promised_delivery_date)}` : "No promised date"}
+                </p>
+              </div>
+              <div className="space-y-2 sm:text-right">
+                <div>
+                  <p className="text-xs text-muted-foreground">Balance due</p>
+                  <p className="text-base font-semibold tabular-nums">{formatMoney(outstanding, 2)}</p>
+                </div>
+                {orderAction && (
+                  <Button asChild size="sm" variant="outline">
+                    <Link href={`/orders/${order.id}`} aria-label={`${orderAction} for ${order.order_number}`}>
+                      {orderAction}
+                    </Link>
+                  </Button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {!receivables.rows.length && (
+          <p className="p-4 text-sm text-muted-foreground">
+            {search ? "No outstanding orders match your search. Try another customer, reference, or order number." : "No unpaid order balances in recent orders."}
+          </p>
+        )}
       </CardContent>
     </Card>
   );
@@ -1608,6 +1667,7 @@ export default async function FinancePage({
     range?: string;
     start?: string;
     end?: string;
+    q?: string | string[];
     gstIncludeNonGst?: string;
     workerMoneyNotice?: string;
   }>;
@@ -1625,6 +1685,9 @@ export default async function FinancePage({
     : "mtd";
   const customStart = resolvedSearchParams?.start;
   const customEnd = resolvedSearchParams?.end;
+  const receivablesSearch = activeTab === "receivables" && typeof resolvedSearchParams?.q === "string"
+    ? resolvedSearchParams.q.trim()
+    : "";
   const gstIncludeNonGst = resolvedSearchParams?.gstIncludeNonGst === "true";
   const range = getRangeBounds(activeRange, customStart, customEnd);
   const gstStartDate = toDateInputValue(range.start);
@@ -1637,6 +1700,7 @@ export default async function FinancePage({
     paymentModes,
     orderPayments,
     orders,
+    orderReceivables: receivablesList,
     salaryPayments,
     workerLedger,
     workers,
@@ -1645,6 +1709,7 @@ export default async function FinancePage({
     gstEndDate,
     gstIncludeNonGst,
     gstStartDate,
+    orderReceivablesSearch: activeTab === "receivables" ? receivablesSearch : undefined,
   });
   const canManageFinance = hasPermission(
     context.membership.role,
@@ -1888,6 +1953,7 @@ export default async function FinancePage({
                 href={buildFinanceHref({
                   gstIncludeNonGst,
                   tab: tab.value,
+                  q: receivablesSearch,
                   range: activeRange,
                   start: customStart,
                   end: customEnd,
@@ -1927,6 +1993,7 @@ export default async function FinancePage({
                 href={buildFinanceHref({
                   gstIncludeNonGst,
                   tab: activeTab,
+                  q: receivablesSearch,
                   range: option.value,
                   start: customStart,
                   end: customEnd,
@@ -1940,6 +2007,7 @@ export default async function FinancePage({
         <form action="/finance" className="flex flex-wrap items-center gap-2">
           <input type="hidden" name="tab" value={activeTab} />
           <input type="hidden" name="range" value="custom" />
+          {receivablesSearch && <input type="hidden" name="q" value={receivablesSearch} />}
           {activeTab === "gst" && gstIncludeNonGst ? (
             <input type="hidden" name="gstIncludeNonGst" value="true" />
           ) : null}
@@ -2156,9 +2224,17 @@ export default async function FinancePage({
         />
       ) : null}
 
-      {activeTab === "receivables" ? (
-        <div className="grid gap-5 xl:grid-cols-[1fr_1fr]">
-          <OrderReceivablesTable orderReceivables={orderReceivables} />
+      {activeTab === "receivables" && receivablesList ? (
+        <div className="grid items-start gap-5 xl:grid-cols-2">
+          <OrderReceivablesTable
+            receivables={receivablesList}
+            search={receivablesSearch}
+            range={activeRange}
+            start={customStart}
+            end={customEnd}
+            orderAction={hasPermission(context.membership.role, "orders:manage") ? "Record payment"
+              : hasPermission(context.membership.role, "orders:view") ? "View order" : undefined}
+          />
           <ManualDueTable
             title="Manual Receivables"
             description="Non-order receivables with settled amount and derived balance."
