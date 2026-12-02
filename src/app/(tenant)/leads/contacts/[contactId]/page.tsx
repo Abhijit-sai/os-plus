@@ -42,7 +42,7 @@ export default async function ContactPage({
               : "Enquiry contact"
         }
       />
-      <LeadNavigation reports={p.reports} />
+      <LeadNavigation current="contacts" reports={p.reports} />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
         <div className="min-w-0 space-y-6">
           <Card>

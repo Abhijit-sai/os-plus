@@ -1,9 +1,12 @@
 import Link from "next/link";
+import { ArrowUpRight } from "lucide-react";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 import { getLeadDetail } from "@/features/leads/queries";
 import { PageHeader } from "@/components/layout/page-header";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
   LeadNavigation,
   Stage,
@@ -31,34 +34,39 @@ export default async function LeadDetailPage({
         title={lead.name}
         description={"Enquiry " + lead.reference + " · " + lead.channel}
         actions={
-          permissions.manage ? (
-            <Link
-              className={linkClass}
-              href={"/chat?leadId=" + lead.id}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              Open in Chatwoot ↗
-            </Link>
-          ) : undefined
+          <>
+            <Button asChild variant="outline"><Link href="/leads">Back to enquiries</Link></Button>
+            {permissions.manage ? (
+              <Button asChild>
+                <Link href={"/chat?leadId=" + lead.id} target="_blank" rel="noopener noreferrer">
+                  Open in Chatwoot <ArrowUpRight aria-hidden="true" className="ml-1.5 size-4" />
+                </Link>
+              </Button>
+            ) : null}
+          </>
         }
       />
-      <LeadNavigation reports={permissions.reports} />
+      <LeadNavigation current="enquiries" reports={permissions.reports} />
       <div className="flex flex-wrap items-center gap-3">
         <Stage value={lead.stage} />
         <span className="text-sm capitalize">{lead.kind}</span>
-        {lead.hot ? <span>High interest</span> : null}
-        {lead.handoff ? <span>Needs a person</span> : null}
+        {lead.hot ? <Badge variant="neutral">High interest</Badge> : null}
+        {lead.handoff ? <Badge variant="warning">Needs a person</Badge> : null}
+        <span className="text-sm text-muted-foreground">
+          {lead.ownerId ? data.owners.find((owner) => owner.id === lead.ownerId)?.name ?? "Assigned" : "Unassigned"}
+        </span>
         <Link
           className="text-sm underline"
           href={"/leads/contacts/" + lead.contactId}
         >
           Open contact
         </Link>
+        {data.actions ? <a className="text-sm underline xl:hidden" href="#lead-follow-up">Requests and follow-up</a> : null}
+        {permissions.manage ? <a className="text-sm underline xl:hidden" href="#manage-enquiry">Manage enquiry</a> : null}
       </div>
       <section
         aria-label="Enquiry clocks"
-        className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+        className="grid grid-cols-2 gap-3 lg:grid-cols-4"
       >
         <Metric label="Current wait" value={replyLabel(lead)} />
         <Metric label="First reply" value={duration(lead.firstReplySeconds)} />
@@ -196,13 +204,13 @@ export default async function LeadDetailPage({
         </div>
         <aside className="space-y-6">
           {data.actions ? (
-            <Card>
+            <Card id="lead-follow-up" className="scroll-mt-20">
               <CardContent className="pt-6">
                 <LeadBusinessActions data={data.actions} owners={data.owners} />
               </CardContent>
             </Card>
           ) : null}
-          <Card>
+          <Card id="manage-enquiry" className="scroll-mt-20">
             <CardHeader>
               <CardTitle>
                 {permissions.manage ? "Manage enquiry" : "Enquiry details"}

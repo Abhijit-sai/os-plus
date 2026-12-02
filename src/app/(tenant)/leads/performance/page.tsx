@@ -43,19 +43,20 @@ export default async function PerformancePage({
         .filter(([, v]) => v !== undefined)
         .map(([k, v]) => [k, String(v)]),
     );
+  const mostReplies = data.people.reduce((max, person) => Math.max(max, person.replies), 0);
   return (
     <div className="space-y-6">
       <PageHeader
         title="Enquiry performance"
         description="Owner report · all captured history in the selected business filters."
       />
-      <LeadNavigation reports />
+      <LeadNavigation current="performance" reports />
       <Card>
         <CardHeader>
           <CardTitle>Report scope</CardTitle>
         </CardHeader>
         <CardContent>
-          <form className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <form action="/leads/performance" className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {(["brands", "branches", "channels"] as const).map((key, i) => (
               <label className="text-sm" key={key}>
                 {["Brand", "Branch", "Channel"][i]}
@@ -79,7 +80,7 @@ export default async function PerformancePage({
                 </select>
               </label>
             ))}
-            <Button>Apply scope</Button>
+            <Button type="submit">Apply scope</Button>
           </form>
         </CardContent>
       </Card>
@@ -99,31 +100,59 @@ export default async function PerformancePage({
         <Metric label="Unassigned" value={data.counters.unassigned} />
         <Metric label="Needs a person" value={data.counters.handoff} />
       </section>
+      <Card aria-labelledby="lead-attention-heading">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+          <CardTitle id="lead-attention-heading">Needs attention · {data.needsLookCount}</CardTitle>
+          {data.needsLookCount > 0 ? (
+            <Button asChild variant="outline" size="sm">
+              <Link href={needsLookHref(data.filters)}>Open enquiry queue</Link>
+            </Button>
+          ) : null}
+        </CardHeader>
+        <CardContent className="border-t p-0">
+          {data.needsLook.length ? (
+            <LeadRows items={data.needsLook} owners={data.options.owners} />
+          ) : (
+            <p className="p-4 text-sm text-muted-foreground">No enquiries need attention in this scope.</p>
+          )}
+          {data.needsLookCount > data.needsLook.length ? (
+            <p className="border-t px-4 py-3 text-xs text-muted-foreground">
+              Showing {data.needsLook.length} of {data.needsLookCount} enquiries.
+            </p>
+          ) : null}
+        </CardContent>
+      </Card>
       <Card>
         <CardHeader>
           <CardTitle>Team activity</CardTitle>
         </CardHeader>
         <CardContent>
           <p className="mb-4 text-sm text-muted-foreground">
-            {data.publicStaffReplies} public staff replies in matched
-            conversations. Private notes and assistant messages are excluded.
-            Owned is open workload; won is the current assigned owner won
-            enquiries.
+            {data.publicStaffReplies} public staff replies in matched conversations.
+            Open owned is current workload. Won enquiries are credited to their current owner.
           </p>
           <ul className="divide-y">
             {data.people.map((person) => (
               <li
                 key={person.id}
-                className="grid gap-3 py-4 md:grid-cols-[minmax(10rem,1fr)_repeat(4,minmax(5rem,1fr))]"
+                className="grid grid-cols-2 gap-3 py-4 md:grid-cols-[minmax(8rem,1fr)_minmax(7rem,1fr)_repeat(3,minmax(0,0.75fr))]"
               >
-                <div className="min-w-0 break-words">
+                <div className="col-span-2 min-w-0 break-words md:col-span-1">
                   <p className="font-medium">{person.name}</p>
                   <p className="text-xs capitalize text-muted-foreground">
                     {person.status}
                   </p>
                 </div>
+                <div>
+                  <p className="text-xs text-muted-foreground">Public replies</p>
+                  <p className="font-medium tabular-nums">{person.replies}</p>
+                  {mostReplies > 0 ? (
+                    <div aria-hidden="true" className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+                      <div className="h-full rounded-full bg-teal-700 dark:bg-teal-500" style={{ width: (person.replies / mostReplies * 100) + "%" }} />
+                    </div>
+                  ) : null}
+                </div>
                 {[
-                  ["Public replies", person.replies],
                   ["Open owned", person.owned],
                   ["Won", person.won],
                   [
@@ -177,24 +206,6 @@ export default async function PerformancePage({
               </Link>
             ) : null}
           </nav>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardHeader>
-          <CardTitle>Needs a look · {data.needsLookCount}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <LeadRows items={data.needsLook} />
-          {!data.needsLook.length ? (
-            <p className="text-sm">
-              No enquiries need attention in this scope.
-            </p>
-          ) : null}
-          {data.needsLookCount > data.needsLook.length ? (
-            <Link className={linkClass} href={needsLookHref(data.filters)}>
-              Open enquiry queue
-            </Link>
-          ) : null}
         </CardContent>
       </Card>
     </div>
