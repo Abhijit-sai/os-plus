@@ -519,7 +519,7 @@ export default async function DashboardPage({
             label="Delayed items"
             value={delayedItems.length}
             hint="Past expected date"
-            className="h-full border-red-200 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10"
+            className={delayedItems.length ? "h-full border-red-200 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10" : "h-full"}
           />
         </Link>
         <Link href="/production?queue=completed" className="rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
@@ -527,7 +527,7 @@ export default async function DashboardPage({
             label="Ready handoff"
             value={readyHandoffItems.length}
             hint="Production complete; awaiting delivery"
-            className="h-full border-emerald-200 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10"
+            className={readyHandoffItems.length ? "h-full border-emerald-200 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10" : "h-full"}
           />
         </Link>
         <Link href="/production?queue=delivered" className="rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
@@ -551,7 +551,7 @@ export default async function DashboardPage({
         <MetricCard
           label="Payables"
           value={formatMoney(openManualPayables)}
-          hint={`${manualPayables.length} manual records`}
+          hint={`${manualPayables.length} manual ${manualPayables.length === 1 ? "record" : "records"}`}
         />
       </section>
 
@@ -753,8 +753,8 @@ export default async function DashboardPage({
                       <p className="text-xs text-muted-foreground">
                         {reference ? `Ref ${reference}` : orderNumber} ·{" "}
                         {workflowName ?? "Workflow"} ·{" "}
-                        {stageName ?? "No current stage"} · Due{" "}
-                        {formatDate(item.expected_completion_date)}
+                        {stageName ?? "No current stage"} ·{" "}
+                        {item.expected_completion_date ? `Due ${formatDate(item.expected_completion_date)}` : "No due date"}
                       </p>
                     </div>
                     <Button asChild size="sm" variant="outline">
@@ -822,8 +822,7 @@ export default async function DashboardPage({
                 <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
                   <p className="font-medium">Attendance not marked</p>
                   <p className="mt-1 text-muted-foreground">
-                    {attendanceNotMarked.length} active worker record needs
-                    attendance today.
+                    Mark today&apos;s attendance for {attendanceNotMarked.length} active {attendanceNotMarked.length === 1 ? "worker" : "workers"}.
                   </p>
                 </div>
               ) : null}
