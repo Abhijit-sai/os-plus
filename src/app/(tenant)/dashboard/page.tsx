@@ -422,6 +422,7 @@ export default async function DashboardPage({
         id: item.id,
         label: "Delayed item",
         title: item.name,
+        productionItem: item,
         status: item.item_status,
         href: `/production/items/${item.id}/workflow`,
       })),
@@ -431,6 +432,7 @@ export default async function DashboardPage({
         id: item.id,
         label: "Blocked item",
         title: item.name,
+        productionItem: item,
         status: item.item_status,
         href: `/production/items/${item.id}/workflow`,
       })),
@@ -440,6 +442,7 @@ export default async function DashboardPage({
         id: item.id,
         label: "Ready handoff",
         title: item.name,
+        productionItem: item,
         status: item.item_status,
         href: `/production/items/${item.id}/workflow`,
       })),
@@ -452,6 +455,7 @@ export default async function DashboardPage({
             ? "Overdue receivable"
             : "Overdue payable",
         title: entry.party_name,
+        productionItem: null,
         status: "overdue",
         href: "/finance?tab=dashboard",
       })),
@@ -459,26 +463,18 @@ export default async function DashboardPage({
 
   const showOverview = activeTab === "overview";
   const showSales = showOverview || activeTab === "sales";
-  const showProduction = activeTab === "production" || activeTab === "alerts";
-  const showWorkers = activeTab === "workers";
-  const showFinance = activeTab === "finance" || activeTab === "alerts";
+  const showProduction = showOverview || activeTab === "production" || activeTab === "alerts";
+  const showWorkers = showOverview || activeTab === "workers";
+  const showFinance = showOverview || activeTab === "finance" || activeTab === "alerts";
   const canViewLeaderboard = hasPermission(data.context.membership.role, "worker_contributions:view");
-  const dueItems = [...delayedItems, ...dueSoonItems];
-  const overviewQueues = [
-    { label: "Blocked", items: blockedItems, href: "/production?queue=blocked", color: "border-red-200 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10", status: "blocked" },
-    { label: "Due soon or late", items: dueItems, href: "/production?queue=due_soon", color: "border-amber-200 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/10", status: "due soon" },
-    { label: "Ready handoff", hint: "Awaiting confirmed delivery", items: readyHandoffItems, href: "/production?queue=completed", color: "border-emerald-200 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10", status: "handoff" }
-  ];
-  const overviewItems: { item: (typeof data.items)[number]; status: string }[] = [];
-  if (showOverview) {
-    for (const queue of overviewQueues) {
-      const item = queue.items.find((entry) => !overviewItems.some((shown) => shown.item.id === entry.id));
-      if (item) overviewItems.push({ item, status: queue.status });
-    }
-  }
-  const overviewOrderIds = [...new Set(overviewItems.map(({ item }) => item.order_id))];
-  const overviewOrders = overviewOrderIds.length ? await getDashboardAttentionOrderReferences(overviewOrderIds).catch(() => []) : [];
-  const references = new Map(overviewOrders.map((order) => [order.id, order]));
+  const attentionOrderIds = showProduction ? [...new Set([
+    ...riskItems.map((item) => item.order_id),
+    ...attentionItems.flatMap(({ productionItem }) => productionItem ? [productionItem.order_id] : []),
+  ])] : [];
+  const attentionOrders = attentionOrderIds.length
+    ? await getDashboardAttentionOrderReferences(attentionOrderIds).catch(() => [])
+    : [];
+  const references = new Map(attentionOrders.map((order) => [order.id, order]));
 
   return (
     <div className="space-y-5">
@@ -502,97 +498,44 @@ export default async function DashboardPage({
             </Button>
           ))}
         </div>
+        <nav aria-label="Sales measure" className="flex flex-wrap gap-2">
+          <Button asChild size="sm" variant={salesMode === "amount" ? "default" : "outline"}>
+            <Link href={buildHref(activeTab, "amount")} aria-current={salesMode === "amount" ? "true" : undefined}>Amount</Link>
+          </Button>
+          <Button asChild size="sm" variant={salesMode === "count" ? "default" : "outline"}>
+            <Link href={buildHref(activeTab, "count")} aria-current={salesMode === "count" ? "true" : undefined}>Count</Link>
+          </Button>
+        </nav>
       </CommandBar>
 
-      {showOverview && <>
-        <section aria-labelledby="dashboard-today" className="space-y-3">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h3 id="dashboard-today" className="text-lg font-semibold">Today</h3>
-            <p className="text-sm text-muted-foreground">{formatDate(todayIso)}</p>
-          </div>
-          <div className="grid gap-2 sm:grid-cols-3 sm:gap-3">
-            {overviewQueues.map((queue) => (
-              <Link key={queue.label} href={queue.href} className="relative rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
-                <MetricCard label={queue.label} value={queue.items.length} hint={queue.hint} className={`h-full shadow-none [&>div]:pr-10 ${queue.color}`} />
-                <ArrowUpRight className="absolute right-4 top-4 size-4 text-muted-foreground" aria-hidden="true" />
-              </Link>
-            ))}
-          </div>
-        </section>
-
-        <div className={`grid items-start gap-4 ${canViewLeaderboard ? "lg:grid-cols-[minmax(0,1fr)_minmax(17rem,34%)]" : ""}`}>
-          <Card aria-labelledby="dashboard-needs-attention">
-            <CardHeader className="flex-row items-baseline justify-between gap-2 space-y-0">
-              <CardTitle id="dashboard-needs-attention" className="text-base">Needs attention</CardTitle>
-              <Link href={buildHref("alerts", salesMode)} className="shrink-0 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">All alerts</Link>
-            </CardHeader>
-            <CardContent className="p-0">
-              {overviewItems.length ? (
-                <div className="divide-y border-t">
-                  {overviewItems.map(({ item, status }) => {
-                    const order = references.get(item.order_id);
-                    const stage = currentStageByItemId.get(item.id);
-                    const deliveryType = item.delivery_type_override ?? order?.delivery_type;
-                    const contextLabel = status === "handoff"
-                      ? deliveryType ? deliveryLabels[deliveryType] : order ? "Delivery not assigned" : undefined
-                      : status === "blocked" && stage?.status === "blocked" && stage.notes?.trim()
-                        ? stage.notes.trim()
-                        : stage && stageById.get(stage.stage_master_id)?.name;
-                    const statusLabel = status === "handoff" ? item.item_status
-                      : status === "due soon" && item.expected_completion_date === todayIso ? "due today"
-                      : status === "due soon" && item.expected_completion_date && item.expected_completion_date < todayIso ? "delayed"
-                      : status;
-                    return (
-                      <Link key={item.id} href={`/production/items/${item.id}/workflow`}
-                        className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 rounded-sm px-4 py-3 text-sm transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
-                        <div className="min-w-0">
-                          <p className="font-medium [overflow-wrap:anywhere]">{item.name}</p>
-                          {(order || contextLabel) && <p className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground" title={contextLabel || undefined}>
-                            {[order?.reference_order_id?.trim() ? `Ref ${order.reference_order_id.trim()}` : order?.order_number, contextLabel].filter(Boolean).join(" · ")}
-                          </p>}
-                        </div>
-                        <span className="flex max-w-36 items-start justify-end gap-2">
-                          <StatusBadge value={statusLabel} />
-                          <ArrowUpRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                        </span>
-                      </Link>
-                    );
-                  })}
-                </div>
-              ) : <p className="px-4 pb-4 text-sm text-muted-foreground">No workshop items need attention right now.</p>}
-            </CardContent>
-          </Card>
-          {canViewLeaderboard && <Suspense fallback={<Card className="p-4 text-sm text-muted-foreground">Loading weekly contributions…</Card>}>
-            <WeeklyWorkerLeaderboard />
-          </Suspense>}
-        </div>
-      </>}
-
-      <section aria-label="Business snapshot" className="space-y-3">
-      {showOverview && <h3 className="text-lg font-semibold">Business snapshot</h3>}
-      <div className={`grid grid-cols-2 gap-3 lg:grid-cols-3 ${showOverview ? "xl:grid-cols-6" : "xl:grid-cols-7"}`}>
+      <section aria-label="Business snapshot" className="grid grid-cols-2 gap-3 lg:grid-cols-3 xl:grid-cols-7">
         <MetricCard
           label="Active orders"
           value={activeOrders.length}
           hint="Not delivered or cancelled"
         />
-        <MetricCard
-          label="Delayed items"
-          value={delayedItems.length}
-          hint="Past expected date"
-        />
-        {!showOverview && <Link href="/production?queue=completed">
+        <Link href="/production?queue=delayed" className="rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+          <MetricCard
+            label="Delayed items"
+            value={delayedItems.length}
+            hint="Past expected date"
+            className="h-full border-red-200 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10"
+          />
+        </Link>
+        <Link href="/production?queue=completed" className="rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
           <MetricCard
             label="Ready handoff"
             value={readyHandoffItems.length}
             hint="Production complete; awaiting delivery"
+            className="h-full border-emerald-200 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10"
           />
-        </Link>}
-        <Link href="/production?queue=delivered">
+        </Link>
+        <Link href="/production?queue=delivered" className="rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
           <MetricCard
             label="Delivered items"
             value={deliveredItems.length}
             hint="Confirmed customer handoff"
+            className="h-full"
           />
         </Link>
         <MetricCard
@@ -610,7 +553,6 @@ export default async function DashboardPage({
           value={formatMoney(openManualPayables)}
           hint={`${manualPayables.length} manual records`}
         />
-      </div>
       </section>
 
       {showSales ? (
@@ -655,14 +597,6 @@ export default async function DashboardPage({
             </ChartPane>
           }
         >
-          <nav aria-label="Sales measure" className="mb-3 flex flex-wrap gap-2">
-            <Button asChild size="sm" variant={salesMode === "amount" ? "default" : "outline"}>
-              <Link href={buildHref(activeTab, "amount")} aria-current={salesMode === "amount" ? "true" : undefined}>Amount</Link>
-            </Button>
-            <Button asChild size="sm" variant={salesMode === "count" ? "default" : "outline"}>
-              <Link href={buildHref(activeTab, "count")} aria-current={salesMode === "count" ? "true" : undefined}>Count</Link>
-            </Button>
-          </nav>
           <SalesBarChart data={salesChartData} mode={salesMode} />
         </AnalyticsCard>
       ) : null}
@@ -766,6 +700,11 @@ export default async function DashboardPage({
             </CardContent>
           </Card>
         ) : null}
+        {showOverview && canViewLeaderboard ? (
+          <Suspense fallback={<Card className="p-4 text-sm text-muted-foreground">Loading weekly contributions…</Card>}>
+            <WeeklyWorkerLeaderboard />
+          </Suspense>
+        ) : null}
       </div>}
 
       {showProduction ? (
@@ -779,13 +718,22 @@ export default async function DashboardPage({
                 </CardTitle>
               </div>
               <CardDescription>
-                Delayed, blocked, due-soon, ready-to-start, and in-progress
-                items needing control.
+                Items that are late, blocked, due soon, ready to start, or in progress.
               </CardDescription>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/production?queue=blocked">Blocked items</Link>
+                </Button>
+                <Button asChild size="sm" variant="outline">
+                  <Link href="/production?queue=due_soon">Due soon or late</Link>
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="space-y-3">
               {riskItems.map((item) => {
-                const order = orderById.get(item.order_id);
+                const order = references.get(item.order_id);
+                const reference = order?.reference_order_id?.trim();
+                const orderNumber = order?.order_number ?? orderById.get(item.order_id)?.order_number ?? "Order";
                 const stage = currentStageByItemId.get(item.id);
                 const stageName = stage
                   ? stageById.get(stage.stage_master_id)?.name
@@ -803,7 +751,7 @@ export default async function DashboardPage({
                         <StatusBadge value={item.item_status} />
                       </div>
                       <p className="text-xs text-muted-foreground">
-                        {order?.order_number ?? "Order"} ·{" "}
+                        {reference ? `Ref ${reference}` : orderNumber} ·{" "}
                         {workflowName ?? "Workflow"} ·{" "}
                         {stageName ?? "No current stage"} · Due{" "}
                         {formatDate(item.expected_completion_date)}
@@ -836,25 +784,40 @@ export default async function DashboardPage({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {attentionItems.map((item) => (
-                <div
-                  key={`${item.label}-${item.id}`}
-                  className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="truncate font-medium">{item.title}</p>
-                      <StatusBadge value={item.status} />
+              {attentionItems.map((item) => {
+                const productionItem = item.productionItem;
+                const order = productionItem ? references.get(productionItem.order_id) : undefined;
+                const reference = order?.reference_order_id?.trim();
+                const stage = productionItem ? currentStageByItemId.get(productionItem.id) : undefined;
+                const stageName = stage && stageById.get(stage.stage_master_id)?.name;
+                const blockerNote = stage?.status === "blocked" ? stage.notes?.trim() : undefined;
+                let contextLabel = blockerNote || stageName;
+                if (item.label === "Ready handoff") {
+                  const deliveryType = productionItem?.delivery_type_override ?? order?.delivery_type;
+                  contextLabel = deliveryType ? deliveryLabels[deliveryType] : order ? "Delivery not assigned" : undefined;
+                }
+                const description = [item.label, reference ? `Ref ${reference}` : order?.order_number, contextLabel]
+                  .filter(Boolean)
+                  .join(" · ");
+
+                return (
+                  <div
+                    key={`${item.label}-${item.id}`}
+                    className="flex items-center justify-between gap-3 rounded-md border p-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium [overflow-wrap:anywhere]">{item.title}</p>
+                        <StatusBadge value={item.label === "Blocked item" ? "blocked" : item.status} />
+                      </div>
+                      <p className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{description}</p>
                     </div>
-                    <p className="text-xs text-muted-foreground">
-                      {item.label}
-                    </p>
+                    <Button asChild size="sm" variant="ghost">
+                      <Link href={item.href} aria-label={`Open ${item.title}`}>Open</Link>
+                    </Button>
                   </div>
-                  <Button asChild size="sm" variant="ghost">
-                    <Link href={item.href}>Open</Link>
-                  </Button>
-                </div>
-              ))}
+                );
+              })}
               {attendanceNotMarked.length ? (
                 <div className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
                   <p className="font-medium">Attendance not marked</p>

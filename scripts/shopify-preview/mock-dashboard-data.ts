@@ -20,6 +20,7 @@ export async function getDashboardAttentionOrderReferences(orderIds: string[]) {
 
 export async function getDashboardPageData() {
   const today = indiaBusinessDate();
+  const yesterday = new Date(Date.parse(today) - 86_400_000).toISOString().slice(0, 10);
   const items = [
     { id: "blocked", order_id: "blocked-order", name: "Embroidered kurta", item_status: "blocked", expected_completion_date: null, workflow_id: "workflow", final_price: 1200 },
     { id: "due", order_id: "due-order", name: "Linen shirt", item_status: "in_production", expected_completion_date: today, workflow_id: "workflow", final_price: 1800 },
@@ -31,7 +32,10 @@ export async function getDashboardPageData() {
     workflowInstances: [{ order_item_id: "blocked", current_stage_instance_id: "block-stage" }],
     orders: [{ id: "due-order", order_number: "ORD-000142", order_date: today, order_status: "in_progress", total_amount: 1800, amount_paid: 600 }],
     orderPayments: [{ order_id: "due-order", payment_date: today, amount: 600 }],
-    workLogs: [], expenses: [], dues: [], attendance: []
+    workLogs: [],
+    expenses: [],
+    dues: [{ id: "fabric-due", party_name: "Sample fabric supplier", type: "payable", status: "open", amount: 250, amount_settled: 0, due_date: yesterday }],
+    attendance: [{ attendance_date: today, worker_id: "maya", status: "absent" }]
   };
 }
 

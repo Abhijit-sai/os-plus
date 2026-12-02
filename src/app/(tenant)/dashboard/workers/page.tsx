@@ -196,19 +196,53 @@ export async function WorkerContributionsReportPage({ backHref, backLabel, baseP
         <MultiSelectFilter label="Workgroups" name="workgroup" options={data.workgroups} selected={selectedWorkgroup} />
         <MultiSelectFilter label="Workers" name="workers" options={data.workers.map((worker) => ({ id: worker.id, name: worker.name + (worker.status !== "active" ? " (inactive)" : "") }))} selected={requestedWorkerIds} />
       </div>
-      <div className="flex flex-wrap items-start justify-between gap-x-5 gap-y-2 border-t pt-2">
-        <details className="min-w-0 flex-1 basis-36" open={activeRange === "custom" && !resolved?.start && !resolved?.end || undefined}>
-          <summary className="min-h-10 cursor-pointer py-2 text-sm font-medium">Custom dates and sort</summary>
-          <div className="grid gap-3 pt-1 sm:grid-cols-2 xl:grid-cols-3">
-            <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">From<Input defaultValue={startDate} name="start" type="date" required /></label>
-            <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">To<Input defaultValue={endDate} name="end" type="date" required /></label>
-            <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">Sort workers<select className="h-10 rounded-md border bg-background px-3 text-sm text-foreground" defaultValue={activeSort} name="sort"><option value="highest">Highest first</option><option value="lowest">Lowest first</option><option value="name">Name</option></select></label>
-          </div>
-        </details>
+      <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-[repeat(3,minmax(0,1fr))_auto]">
+        <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">From<Input defaultValue={startDate} name="start" type="date" required /></label>
+        <label className="grid min-w-0 gap-1 text-xs text-muted-foreground">To<Input defaultValue={endDate} name="end" type="date" required /></label>
+        <div className="grid min-w-0 gap-1">
+          <label htmlFor="worker-report-sort" className="text-xs text-muted-foreground">Sort workers</label>
+          <select id="worker-report-sort" className="h-10 rounded-md border bg-background px-3 text-sm text-foreground" defaultValue={activeSort} name="sort">
+            <option value="highest">Highest first</option>
+            <option value="lowest">Lowest first</option>
+            <option value="name">Name</option>
+          </select>
+        </div>
         <div className="flex items-center gap-2"><Button type="submit">Apply filters</Button><Button asChild variant="ghost"><Link href={basePath}>Reset</Link></Button></div>
       </div>
     </form>
     {hasInvalidFilter ? <div className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">One or more filters are invalid or unavailable for this business. No contribution data is shown.</div> : null}
+
+    <div aria-label="Report totals" className="grid grid-cols-2 overflow-hidden rounded-xl border bg-background xl:grid-cols-5">
+      {data.canViewContributionAmounts && availableModes.size && [...availableModes].some((mode) => mode !== "none") ? <div className="p-4"><p className="text-xs text-muted-foreground">Contribution value</p><p className="mt-1 font-semibold">{formatMoney(totalContribution)}</p></div> : null}
+      {showsUnits ? <div className="border-t p-4 sm:border-l sm:border-t-0"><p className="text-xs text-muted-foreground">Credited units</p><p className="mt-1 font-semibold">{unitsFormat.format(totalUnits)}</p></div> : null}
+      {showsHours ? <div className="border-t p-4 xl:border-l xl:border-t-0"><p className="text-xs text-muted-foreground">Credited hours</p><p className="mt-1 font-semibold">{(totalMinutes / 60).toFixed(1)}h</p></div> : null}
+      <div className="border-t p-4 sm:border-l xl:border-t-0"><p className="text-xs text-muted-foreground">Completed stages</p><p className="mt-1 font-semibold">{totalStages}</p></div>
+      {data.canViewContributionAmounts && rateApplicableLogs.length ? <div className="border-t p-4 sm:border-l xl:border-t-0"><p className="text-xs text-muted-foreground">Rate coverage</p><p className="mt-1 font-semibold">{configurationCoverage}%</p><p className="mt-1 text-xs text-muted-foreground">{pricedAssignments}/{rateApplicableLogs.length} rate-applicable assignments</p></div> : null}
+    </div>
+
+    <section className="overflow-hidden rounded-xl border bg-background" aria-labelledby="category-overview">
+      <div className="p-4"><h3 id="category-overview" className="font-semibold">By item category</h3><p className="mt-1 text-sm text-muted-foreground">Open a category for its stages. Choose a stage to compare its workers.</p></div>
+      {[...new Set(categorySummaries.map((summary) => summary.itemTypeId))].map((itemTypeId) => {
+        const rows = categorySummaries.filter((summary) => summary.itemTypeId === itemTypeId);
+        return <details key={itemTypeId} className="group border-t" open={selectedItemType.length === 1}>
+          <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 hover:bg-muted/40">
+            <span className="font-medium">{itemTypeById.get(itemTypeId)?.name ?? "Unknown category"}</span>
+            <span className="flex items-center gap-4 text-sm text-muted-foreground">{rows.length} stage groups<span className="transition-transform group-open:rotate-90" aria-hidden="true">›</span></span>
+          </summary>
+          <div className="divide-y border-t bg-muted/10 px-4">
+            {rows.map((summary) => <div key={`${summary.stageId}:${summary.effortMode}`} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+              <div><Link className="inline-flex min-h-10 items-center gap-2 text-sm font-medium underline-offset-4 hover:underline" href={buildWorkersHref({ ...hrefArgs, itemType: [itemTypeId], stage: [summary.stageId] })}>{stageById.get(summary.stageId)?.name ?? "Unknown stage"}<span aria-hidden="true">↗</span></Link><p className="text-xs text-muted-foreground">{effortLabel(summary.effortMode)} · {summary.workerCount} workers · {summary.completedStages} completions</p></div>
+              <div className="flex flex-wrap items-center gap-4 text-sm tabular-nums">
+                {summary.effortMode === "units" || summary.effortMode === "hybrid" ? <span>{unitsFormat.format(summary.creditedUnits)} units</span> : null}
+                {summary.effortMode === "hours" || summary.effortMode === "hybrid" ? <span>{(summary.creditedMinutes / 60).toFixed(1)}h</span> : null}
+                {data.canViewContributionAmounts && summary.effortMode !== "none" ? <span className="font-medium">{formatMoney(summary.contributionAmount)}</span> : null}
+              </div>
+            </div>)}
+          </div>
+        </details>;
+      })}
+      {!categorySummaries.length ? <p className="px-4 pb-4 text-sm text-muted-foreground">No completed work matches these filters. Try a wider date range or select more workers.</p> : null}
+    </section>
 
     <Card aria-labelledby="worker-comparison">
       <CardHeader className="gap-3 space-y-0">
@@ -286,38 +320,6 @@ export async function WorkerContributionsReportPage({ backHref, backLabel, baseP
         </> : <p className="border-t p-4 text-sm text-muted-foreground">No completed worker contributions in this range.</p>}
       </CardContent>
     </Card>
-
-    <div aria-label="Report totals" className="grid grid-cols-2 overflow-hidden rounded-xl border bg-background xl:grid-cols-5">
-      {data.canViewContributionAmounts && availableModes.size && [...availableModes].some((mode) => mode !== "none") ? <div className="p-4"><p className="text-xs text-muted-foreground">Contribution value</p><p className="mt-1 font-semibold">{formatMoney(totalContribution)}</p></div> : null}
-      {showsUnits ? <div className="border-t p-4 sm:border-l sm:border-t-0"><p className="text-xs text-muted-foreground">Credited units</p><p className="mt-1 font-semibold">{unitsFormat.format(totalUnits)}</p></div> : null}
-      {showsHours ? <div className="border-t p-4 xl:border-l xl:border-t-0"><p className="text-xs text-muted-foreground">Credited hours</p><p className="mt-1 font-semibold">{(totalMinutes / 60).toFixed(1)}h</p></div> : null}
-      <div className="border-t p-4 sm:border-l xl:border-t-0"><p className="text-xs text-muted-foreground">Completed stages</p><p className="mt-1 font-semibold">{totalStages}</p></div>
-      {data.canViewContributionAmounts && rateApplicableLogs.length ? <div className="border-t p-4 sm:border-l xl:border-t-0"><p className="text-xs text-muted-foreground">Rate coverage</p><p className="mt-1 font-semibold">{configurationCoverage}%</p><p className="mt-1 text-xs text-muted-foreground">{pricedAssignments}/{rateApplicableLogs.length} rate-applicable assignments</p></div> : null}
-    </div>
-
-    <section className="overflow-hidden rounded-xl border bg-background" aria-labelledby="category-overview">
-      <div className="p-4"><h3 id="category-overview" className="font-semibold">By item category</h3><p className="mt-1 text-sm text-muted-foreground">Open a category for its stages. Choose a stage to compare its workers.</p></div>
-      {[...new Set(categorySummaries.map((summary) => summary.itemTypeId))].map((itemTypeId) => {
-        const rows = categorySummaries.filter((summary) => summary.itemTypeId === itemTypeId);
-        return <details key={itemTypeId} className="group border-t" open={selectedItemType.length === 1}>
-          <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 hover:bg-muted/40">
-            <span className="font-medium">{itemTypeById.get(itemTypeId)?.name ?? "Unknown category"}</span>
-            <span className="flex items-center gap-4 text-sm text-muted-foreground">{rows.length} stage groups<span className="transition-transform group-open:rotate-90" aria-hidden="true">›</span></span>
-          </summary>
-          <div className="divide-y border-t bg-muted/10 px-4">
-            {rows.map((summary) => <div key={`${summary.stageId}:${summary.effortMode}`} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-              <div><Link className="inline-flex min-h-10 items-center gap-2 text-sm font-medium underline-offset-4 hover:underline" href={buildWorkersHref({ ...hrefArgs, itemType: [itemTypeId], stage: [summary.stageId] })}>{stageById.get(summary.stageId)?.name ?? "Unknown stage"}<span aria-hidden="true">↗</span></Link><p className="text-xs text-muted-foreground">{effortLabel(summary.effortMode)} · {summary.workerCount} workers · {summary.completedStages} completions</p></div>
-              <div className="flex flex-wrap items-center gap-4 text-sm tabular-nums">
-                {summary.effortMode === "units" || summary.effortMode === "hybrid" ? <span>{unitsFormat.format(summary.creditedUnits)} units</span> : null}
-                {summary.effortMode === "hours" || summary.effortMode === "hybrid" ? <span>{(summary.creditedMinutes / 60).toFixed(1)}h</span> : null}
-                {data.canViewContributionAmounts && summary.effortMode !== "none" ? <span className="font-medium">{formatMoney(summary.contributionAmount)}</span> : null}
-              </div>
-            </div>)}
-          </div>
-        </details>;
-      })}
-      {!categorySummaries.length ? <p className="px-4 pb-4 text-sm text-muted-foreground">No completed work matches these filters. Try a wider date range or select more workers.</p> : null}
-    </section>
 
     <Card><CardHeader><CardTitle>Weekly worker trend</CardTitle><CardDescription>{currentMetricLabel} by completion week for up to five workers matching the report filters.</CardDescription></CardHeader><CardContent><WorkerLineChart data={weeklyChartData} valueKind={activeMetric === "contribution" ? "money" : activeMetric === "hours" ? "hours" : activeMetric === "units" ? "units" : "count"} workers={trendWorkerIds.map((workerId) => ({ key: workerId, label: workerById.get(workerId)?.name ?? "Unknown worker" }))} /></CardContent></Card>
   </div>;

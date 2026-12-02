@@ -18,15 +18,25 @@ async function noOverflow() {
 try {
   await page.goto(origin + '/dashboard');
   await page.getByRole('heading', { name: 'Dashboard', exact: true }).waitFor();
-  const today = page.getByRole('region', { name: 'Today', exact: true });
-  assert.equal(await today.getByRole('link', { name: /Blocked/ }).getAttribute('href'), '/production?queue=blocked');
-  assert.equal(await today.getByRole('link', { name: /Due soon or late/ }).getAttribute('href'), '/production?queue=due_soon');
-  assert.equal(await today.getByRole('link', { name: /Ready handoff/ }).getAttribute('href'), '/production?queue=completed');
-  await page.getByRole('link', { name: /Embroidered kurta.*PT-2420.*Fit confirmation pending/ }).waitFor();
-  await page.getByRole('link', { name: /Cotton trousers.*PT-2412.*Store pickup.*ready for pickup/i }).waitFor();
   const businessSnapshot = page.getByRole('region', { name: 'Business snapshot' });
-  await businessSnapshot.getByText('Receivables', { exact: true }).waitFor();
+  for (const label of ['Active orders', 'Delayed items', 'Ready handoff', 'Delivered items', 'Today cash', 'Receivables', 'Payables']) {
+    await businessSnapshot.getByText(label, { exact: true }).waitFor();
+  }
   await businessSnapshot.getByText('₹600', { exact: true }).waitFor();
+  assert.equal(await businessSnapshot.getByRole('link', { name: /Delayed items/ }).getAttribute('href'), '/production?queue=delayed');
+  assert.equal(await businessSnapshot.getByRole('link', { name: /Ready handoff/ }).getAttribute('href'), '/production?queue=completed');
+  assert.equal(await businessSnapshot.getByRole('link', { name: /Delivered items/ }).getAttribute('href'), '/production?queue=delivered');
+  for (const heading of ['Sales', 'Worker Productivity', 'Attendance', 'Finance Pressure', 'Stale / At-Risk Items', 'Attention Queue']) {
+    await page.getByRole('heading', { name: heading, exact: true }).waitFor();
+  }
+  assert.equal(await page.getByRole('link', { name: 'Blocked items', exact: true }).getAttribute('href'), '/production?queue=blocked');
+  assert.equal(await page.getByRole('link', { name: 'Due soon or late', exact: true }).getAttribute('href'), '/production?queue=due_soon');
+  await page.getByText('Blocked item · Ref PT-2420 · Fit confirmation pending', { exact: true }).waitFor();
+  await page.getByText('Ready handoff · Ref PT-2412 · Store pickup', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('link', { name: 'Open Embroidered kurta', exact: true }).getAttribute('href'), '/production/items/blocked/workflow');
+  await page.getByText('Overdue payable', { exact: true }).waitFor();
+  await page.getByText('Attendance not marked', { exact: true }).waitFor();
+  await page.getByText('Attendance alerts', { exact: true }).waitFor();
   const salesMeasure = page.getByRole('navigation', { name: 'Sales measure' });
   await salesMeasure.getByRole('link', { name: 'Count', exact: true }).click();
   await page.waitForURL((url) => url.searchParams.get('salesMode') === 'count');
@@ -52,14 +62,24 @@ try {
   await page.getByRole('button', { name: /Item categories Shirts/ }).waitFor();
   await page.getByRole('button', { name: /Work stages Cutting/ }).waitFor();
   await page.getByRole('button', { name: /Workgroups Tailors/ }).waitFor();
-  await page.getByRole('heading', { name: 'By item category' }).waitFor();
-  await page.getByRole('heading', { name: 'Weekly worker trend' }).waitFor();
+  const totals = page.locator('[aria-label="Report totals"]');
+  await totals.getByText('Rate coverage', { exact: true }).waitFor();
+  await totals.getByText('100%', { exact: true }).waitFor();
+  const categories = page.getByRole('region', { name: 'By item category' });
+  await categories.getByRole('link', { name: 'Cutting', exact: true }).waitFor();
+  const trend = page.getByRole('heading', { name: 'Weekly worker trend' });
+  assert.ok((await totals.boundingBox()).y < (await categories.boundingBox()).y);
+  assert.ok((await categories.boundingBox()).y < (await comparison.boundingBox()).y);
+  assert.ok((await comparison.boundingBox()).y < (await trend.boundingBox()).y);
   await page.getByRole('link', { name: 'Last week', exact: true }).click();
   await page.waitForURL((url) => url.searchParams.get('range') === 'last_week');
   await comparison.getByRole('cell', { name: '24', exact: true }).waitFor();
-  assert.equal(await page.getByLabel('From', { exact: true }).isVisible(), false);
-  await page.locator('summary').filter({ hasText: 'Custom dates and sort' }).click();
-  await page.getByLabel('From', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('From', { exact: true }).inputValue(), href.searchParams.get('start'));
+  assert.equal(await page.getByLabel('To', { exact: true }).inputValue(), href.searchParams.get('end'));
+  await page.getByLabel('Sort workers', { exact: true }).selectOption('lowest');
+  await page.getByRole('button', { name: 'Apply filters', exact: true }).click();
+  await page.waitForURL((url) => url.searchParams.get('sort') === 'lowest');
+  assert.equal(await comparison.getByRole('rowheader').first().innerText(), 'Amir');
   await page.getByRole('link', { name: 'Credited hours', exact: true }).click();
   await comparison.getByText('Time credited to each worker on completed stages.', { exact: true }).waitFor();
   await noOverflow();
@@ -72,15 +92,16 @@ try {
   await noOverflow();
 
   await page.goto(origin + '/dashboard');
-  await today.waitFor();
+  await businessSnapshot.waitFor();
   await noOverflow();
-  await page.getByRole('link', { name: 'All alerts' }).click();
+  await page.getByRole('link', { name: 'Alerts', exact: true }).click();
+  await page.waitForURL((url) => url.searchParams.get('tab') === 'alerts');
   await page.getByRole('heading', { name: 'Attention Queue' }).waitFor();
   await page.getByRole('link', { name: 'Workers', exact: true }).click();
   await page.getByRole('heading', { name: 'Attendance' }).waitFor();
   await noOverflow();
   assert.deepEqual(errors, []);
-  console.log('PASS dashboard priority links, weekly ranking, exact report filters, retained detail views and narrow mobile layout');
+  console.log('PASS dashboard metrics, charts, production, finance and attendance alerts, weekly ranking, report hierarchy, filters and narrow mobile layout');
 } finally {
   await browser.close();
 }
