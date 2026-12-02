@@ -295,12 +295,21 @@ function pageQueryHarness(fixtures = {}) {
   select(){return this;}eq(field,value){this.filters.push([field,value]);return this;}is(field,value){this.filters.push([field,value]);return this;}order(){return this;}
   in(field,values){this.filters.push([field,values]);return this;}
   gt(field,value){this.filters.push([field,value,'gt']);return this;}
+  gte(field,value){this.filters.push([field,value,'gte']);return this;}
+  lte(field,value){this.filters.push([field,value,'lte']);return this;}
+  neq(field,value){this.filters.push([field,value,'neq']);return this;}
   limit(n){this.end=n-1;return this;}range(from,to){this.start=from;this.end=to;return this;}
   then(ok,bad){
    calls.push({table:this.table,filters:this.filters});
    assert.ok(this.filters.some(([field,value])=>field==='tenant_id'&&value===tenant),'Every page must be tenant-scoped');
    let rows=fixtures[this.table] ?? (['operational_order_items','order_items'].includes(this.table)?items:this.table==='item_stage_instances'?stages:this.table==='operational_orders'?[{id:'order',tenant_id:tenant,customer_id:'customer',source:'walk_in'}]:this.table==='customers'?[{id:'customer',tenant_id:tenant,name:'Fictional buyer'}]:[]);
-   for(const [field,value,op] of this.filters)rows=rows.filter(row=>op==='gt'?row[field]>value:Array.isArray(value)?value.includes(row[field]):(row[field]??null)===value);
+   for(const [field,value,op] of this.filters)rows=rows.filter(row=>{
+    if(op==='gt')return row[field]>value;
+    if(op==='gte')return row[field]>=value;
+    if(op==='lte')return row[field]<=value;
+    if(op==='neq')return row[field]!==value;
+    return Array.isArray(value)?value.includes(row[field]):(row[field]??null)===value;
+   });
    return Promise.resolve({data:rows.slice(this.start,Math.min(this.end+1,this.start+1000)),error:null}).then(ok,bad);
   }
  }
@@ -363,6 +372,93 @@ test('receivables search finds older positive balances by customer, reference or
  assert.equal(missingCustomer.orderReceivables.rows[0].customerName, null);
  const literal = await queries.getFinancePageData({ orderReceivablesSearch: '%' });
  assert.equal(literal.orderReceivables.rows.length, 0);
+});
+test('finance insights use inclusive calendar ranges and validate custom dates', () => {
+ const { financeInsightPeriod } = load('src/features/finance/insights.ts', {});
+ assert.equal(financeInsightPeriod('week', '2026-12-06').start, '2026-11-30');
+ assert.equal(financeInsightPeriod('week', '2026-12-07').start, '2026-12-07');
+ assert.equal(financeInsightPeriod('mtd', '2026-12-02').start, '2026-12-01');
+ assert.equal(financeInsightPeriod('ytd', '2026-12-02').start, '2026-01-01');
+ assert.equal(financeInsightPeriod('custom', '2026-12-02', '2026-02-30', '2026-03-01'), null);
+ assert.equal(financeInsightPeriod('custom', '2026-12-02', '2026-12-02', '2026-12-01'), null);
+ assert.equal(financeInsightPeriod('custom', '2026-12-02', '2026-12-01', '2026-12-01').end, '2026-12-01');
+});
+test('finance insights reconcile the full period and keep external money and each currency separate', async () => {
+ const tenant = 'fixture-tenant';
+ const order = { tenant_id: tenant, order_date: '2026-12-01', order_status: 'confirmed',
+  source: 'walk_in', total_amount: 100.25, amount_paid: 40.25 };
+ const payment = { tenant_id: tenant, payment_date: '2026-12-02', payment_mode_id: 'upi', amount: 40.25 };
+ const fixtures = {
+  local_operational_orders: [
+   ...Array.from({ length: 505 }, (_, index) => ({ ...order, id: `local-${index}` })),
+   { ...order, id: 'older', order_date: '2026-10-01' },
+   { ...order, id: 'cancelled', order_status: 'cancelled' },
+   { ...order, id: 'deleted', deleted_at: '2026-12-01' },
+   { ...order, id: 'foreign', tenant_id: 'other' },
+  ],
+  order_payments: [
+   ...Array.from({ length: 505 }, (_, index) => ({ ...payment, order_id: `local-${index}` })),
+   { ...payment, order_id: 'older', payment_mode_id: 'cash', amount: 25 },
+   { ...payment, order_id: 'cancelled', payment_mode_id: null, amount: 12.5 },
+   { ...payment, order_id: 'external', amount: 999 },
+   { ...payment, order_id: 'foreign', tenant_id: 'other', amount: 999 },
+   { ...payment, order_id: 'older', payment_date: '2026-11-30', amount: 999 },
+   { ...payment, order_id: 'older', deleted_at: '2026-12-02', amount: 999 },
+  ],
+  payment_modes: [
+   { id: 'upi', tenant_id: tenant, name: 'UPI' },
+   { id: 'cash', tenant_id: tenant, name: 'Cash', is_active: false },
+  ],
+ };
+ const h = pageQueryHarness(fixtures);
+ const makeDb = h.imports['@/lib/supabase/server'].createSupabaseServiceRoleClient;
+ const importOrders = [
+  { id: 'external', order_date: '2026-12-01', order_status: 'draft' },
+  { id: 'external-inr', order_date: '2026-12-02', order_status: 'confirmed' },
+  { id: 'source-cancelled', order_date: '2026-12-02', order_status: 'confirmed' },
+  { id: 'unverified', order_date: '2026-12-02', order_status: 'draft' },
+  { id: 'old-import', order_date: '2026-11-30', order_status: 'draft' },
+ ];
+ const imports = {
+  ...h.imports,
+  './insights': load('src/features/finance/insights.ts', {}),
+  '@/features/orders/shopify-commercial': {
+   shopifyCommercialReadScope: async () => ({ p_tenant_id: tenant }),
+   shopifyCommercialSummarySchema: { parse: value => value },
+  },
+  '@/features/orders/shopify-operational': {
+   getShopifyOperationalSummaries: async () => [{ orderId: 'source-cancelled', reasons: ['SOURCE_CANCELLED'] }],
+  },
+  '@/lib/supabase/server': {
+   createSupabaseServiceRoleClient: () => ({ ...makeDb(), rpc(name, args) {
+    assert.equal(args.p_tenant_id, tenant);
+    if (name === 'list_shopify_commercial_orders') {
+     assert.equal(args.p_source, 'shopify');
+     return { select: async () => ({ data: importOrders, error: null }) };
+    }
+    assert.equal(name, 'read_shopify_commercial_summaries');
+    assert.equal(args.p_order_ids.includes('old-import'), false);
+    return Promise.resolve({ data: [
+     { orderId: 'external', currency: 'USD', total: '70.25' },
+     { orderId: 'external-inr', currency: 'INR', total: '200.00' },
+     { orderId: 'source-cancelled', currency: 'INR', total: '8000.00' },
+    ], error: null });
+   } }),
+  },
+ };
+ const { getFinanceInsights } = load('src/features/finance/insights-queries.ts', imports);
+ const result = await getFinanceInsights({ start: '2026-12-01', end: '2026-12-02' });
+ assert.equal(result.bookedOrders.count, 505);
+ assert.equal(result.bookedOrders.collected, 20326.25);
+ assert.equal(result.bookedOrders.balance, 30300);
+ assert.equal(result.paymentsReceived, 20363.75);
+ assert.equal(result.paymentCount, 507);
+ assert.equal(result.paymentMethods.find(({ label }) => label === 'Cash').amount, 25);
+ assert.equal(result.paymentMethods.find(({ label }) => label === 'Unspecified').count, 1);
+ assert.equal(result.averageOrderValues.find(({ source }) => source === 'walk_in').average, 100.25);
+ assert.equal(result.averageOrderValues.find(({ currency }) => currency === 'USD').average, 70.25);
+ assert.equal(result.averageOrderValues.find(({ source, currency }) => source === 'shopify' && currency === 'INR').average, 200);
+ assert.equal(result.missingShopifyTotals, 1);
 });
 test('legacy completion uses explicit final status for both completion and correction callers',async()=>{
  const path='src/features/production/actions.ts';

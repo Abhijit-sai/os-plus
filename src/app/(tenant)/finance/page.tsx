@@ -10,6 +10,9 @@ import {
   updateReceivablePayableAction,
 } from "@/features/finance/actions";
 import { getFinancePageData } from "@/features/finance/queries";
+import { getFinanceInsights } from "@/features/finance/insights-queries";
+import { financeInsightPeriod, type FinanceRange } from "@/features/finance/insights";
+import { indiaBusinessDate } from "@/features/orders/delivery-date";
 import {
   correctWorkerMoneyEntryAction,
   reverseWorkerMoneyEntryAction,
@@ -18,6 +21,7 @@ import { getWorkerMoneyCashDirection } from "@/features/salary/worker-money";
 import { MetricCard } from "@/components/dashboard/metric-card";
 import { StatusBadge } from "@/components/design-system/status-badge";
 import { ExpenseGstFields } from "@/components/finance/expense-gst-fields";
+import { FinanceInsights } from "@/components/finance/finance-insights";
 import { CommandBar } from "@/components/layout/command-bar";
 import { PageHeader } from "@/components/layout/page-header";
 import { WorkerMoneyLedger } from "@/components/salary/worker-money-ledger";
@@ -48,6 +52,7 @@ import type {
 
 type FinanceTab =
   | "dashboard"
+  | "insights"
   | "cashflow"
   | "worker-money"
   | "receivables"
@@ -55,7 +60,7 @@ type FinanceTab =
   | "pl"
   | "balance"
   | "gst";
-type RangeKey = "today" | "week" | "mtd" | "ytd" | "custom";
+type RangeKey = FinanceRange;
 type GstReportData = NonNullable<
   Awaited<ReturnType<typeof getFinancePageData>>["gstReport"]
 >;
@@ -80,6 +85,7 @@ type FinanceOrder = {
 
 const financeTabs: Array<{ value: FinanceTab; label: string }> = [
   { value: "dashboard", label: "Dashboard" },
+  { value: "insights", label: "Insights" },
   { value: "cashflow", label: "Cashflow" },
   { value: "worker-money", label: "Worker money" },
   { value: "receivables", label: "Receivables" },
@@ -260,6 +266,7 @@ function FinanceDialogButton({
 
 function buildFinanceHref({
   gstIncludeNonGst,
+  measure,
   q,
   tab,
   range,
@@ -267,6 +274,7 @@ function buildFinanceHref({
   end,
 }: {
   gstIncludeNonGst?: boolean;
+  measure?: "amount" | "count";
   q?: string;
   tab: FinanceTab;
   range: RangeKey;
@@ -276,6 +284,7 @@ function buildFinanceHref({
   const params = new URLSearchParams({ tab, range });
 
   if (tab === "receivables" && q) params.set("q", q);
+  if (tab === "insights" && measure === "count") params.set("measure", measure);
 
   if (tab === "gst" && gstIncludeNonGst) {
     params.set("gstIncludeNonGst", "true");
@@ -1668,6 +1677,7 @@ export default async function FinancePage({
     start?: string;
     end?: string;
     q?: string | string[];
+    measure?: string;
     gstIncludeNonGst?: string;
     workerMoneyNotice?: string;
   }>;
@@ -1689,6 +1699,131 @@ export default async function FinancePage({
     ? resolvedSearchParams.q.trim()
     : "";
   const gstIncludeNonGst = resolvedSearchParams?.gstIncludeNonGst === "true";
+  const measure = resolvedSearchParams?.measure === "count" ? "count" : "amount";
+  const defaultToday = activeTab === "insights" ? indiaBusinessDate() : todayIsoDate();
+
+  const financeNavigation = (
+      <nav aria-label="Finance sections" className="flex flex-wrap items-center gap-2">
+        {financeTabs.map((tab) => (
+          <Button
+            key={tab.value}
+            asChild
+            size="sm"
+            variant={activeTab === tab.value ? "default" : "outline"}
+          >
+            <Link
+              aria-current={activeTab === tab.value ? "page" : undefined}
+              href={buildFinanceHref({
+                gstIncludeNonGst,
+                measure,
+                tab: tab.value,
+                q: receivablesSearch,
+                range: activeRange,
+                start: customStart,
+                end: customEnd,
+              })}
+            >
+              {tab.label}
+            </Link>
+          </Button>
+        ))}
+      </nav>
+  );
+  const financeDateControls = (
+    <CommandBar className="justify-between">
+      <div className="flex flex-wrap items-center gap-2">
+        {rangeOptions.map((option) => (
+          <Button
+            key={option.value}
+            asChild
+            size="sm"
+            variant={activeRange === option.value ? "default" : "outline"}
+          >
+            <Link
+              aria-current={activeRange === option.value ? "true" : undefined}
+              href={buildFinanceHref({
+                gstIncludeNonGst,
+                measure,
+                tab: activeTab,
+                q: receivablesSearch,
+                range: option.value,
+                start: customStart,
+                end: customEnd,
+              })}
+            >
+              {option.label}
+            </Link>
+          </Button>
+        ))}
+      </div>
+      <form action="/finance" className="flex flex-wrap items-center gap-2">
+        <input type="hidden" name="tab" value={activeTab} />
+        <input type="hidden" name="range" value="custom" />
+        {receivablesSearch && <input type="hidden" name="q" value={receivablesSearch} />}
+        {activeTab === "insights" && measure === "count" && <input type="hidden" name="measure" value={measure} />}
+        {activeTab === "gst" && gstIncludeNonGst ? (
+          <input type="hidden" name="gstIncludeNonGst" value="true" />
+        ) : null}
+        <Input
+          name="start"
+          type="date"
+          defaultValue={customStart ?? defaultToday}
+          className="h-9 w-[150px]"
+          aria-label="Custom start date"
+        />
+        <Input
+          name="end"
+          type="date"
+          defaultValue={customEnd ?? defaultToday}
+          className="h-9 w-[150px]"
+          aria-label="Custom end date"
+        />
+        <Button
+          size="sm"
+          type="submit"
+          variant={activeRange === "custom" ? "default" : "outline"}
+        >
+          Apply
+        </Button>
+      </form>
+    </CommandBar>
+  );
+
+  if (activeTab === "insights") {
+    const period = financeInsightPeriod(activeRange, defaultToday, customStart, customEnd);
+    const insights = period ? await getFinanceInsights(period) : null;
+    const links = { range: activeRange, start: customStart, end: customEnd };
+    return (
+      <div className="space-y-5">
+        <PageHeader title="Finance" description="Operational cash, receivables, payables, GST capture, and owner snapshots." />
+        <CommandBar>{financeNavigation}</CommandBar>
+        {financeDateControls}
+        {insights && period ? (
+          <>
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <h3 className="text-lg font-semibold">Finance insights</h3>
+              <p className="text-sm text-muted-foreground">
+                {formatDate(period.start)}{period.start !== period.end && ` to ${formatDate(period.end)}`}
+              </p>
+            </div>
+            <FinanceInsights
+              insights={insights}
+              measure={measure}
+              amountHref={buildFinanceHref({ ...links, tab: "insights", measure: "amount" })}
+              countHref={buildFinanceHref({ ...links, tab: "insights", measure: "count" })}
+              cashflowHref={buildFinanceHref({ ...links, tab: "cashflow" })}
+              receivablesHref={buildFinanceHref({ ...links, tab: "receivables" })}
+            />
+          </>
+        ) : (
+          <p role="status" className="rounded-md border p-4 text-sm text-muted-foreground">
+            Choose a valid start and end date, with the start date first.
+          </p>
+        )}
+      </div>
+    );
+  }
+
   const range = getRangeBounds(activeRange, customStart, customEnd);
   const gstStartDate = toDateInputValue(range.start);
   const gstEndDate = toDateInputValue(range.end);
@@ -1941,29 +2076,7 @@ export default async function FinancePage({
       ) : null}
 
       <CommandBar className="justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          {financeTabs.map((tab) => (
-            <Button
-              key={tab.value}
-              asChild
-              size="sm"
-              variant={activeTab === tab.value ? "default" : "outline"}
-            >
-              <Link
-                href={buildFinanceHref({
-                  gstIncludeNonGst,
-                  tab: tab.value,
-                  q: receivablesSearch,
-                  range: activeRange,
-                  start: customStart,
-                  end: customEnd,
-                })}
-              >
-                {tab.label}
-              </Link>
-            </Button>
-          ))}
-        </div>
+        {financeNavigation}
         <div className="flex flex-wrap items-center gap-2">
           {canManageFinance ? (
             <>
@@ -1980,60 +2093,7 @@ export default async function FinancePage({
         </div>
       </CommandBar>
 
-      <CommandBar className="justify-between">
-        <div className="flex flex-wrap items-center gap-2">
-          {rangeOptions.map((option) => (
-            <Button
-              key={option.value}
-              asChild
-              size="sm"
-              variant={activeRange === option.value ? "default" : "outline"}
-            >
-              <Link
-                href={buildFinanceHref({
-                  gstIncludeNonGst,
-                  tab: activeTab,
-                  q: receivablesSearch,
-                  range: option.value,
-                  start: customStart,
-                  end: customEnd,
-                })}
-              >
-                {option.label}
-              </Link>
-            </Button>
-          ))}
-        </div>
-        <form action="/finance" className="flex flex-wrap items-center gap-2">
-          <input type="hidden" name="tab" value={activeTab} />
-          <input type="hidden" name="range" value="custom" />
-          {receivablesSearch && <input type="hidden" name="q" value={receivablesSearch} />}
-          {activeTab === "gst" && gstIncludeNonGst ? (
-            <input type="hidden" name="gstIncludeNonGst" value="true" />
-          ) : null}
-          <Input
-            name="start"
-            type="date"
-            defaultValue={customStart ?? todayIsoDate()}
-            className="h-9 w-[150px]"
-            aria-label="Custom start date"
-          />
-          <Input
-            name="end"
-            type="date"
-            defaultValue={customEnd ?? todayIsoDate()}
-            className="h-9 w-[150px]"
-            aria-label="Custom end date"
-          />
-          <Button
-            size="sm"
-            type="submit"
-            variant={activeRange === "custom" ? "default" : "outline"}
-          >
-            Apply
-          </Button>
-        </form>
-      </CommandBar>
+      {financeDateControls}
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-5">
         <MetricCard
