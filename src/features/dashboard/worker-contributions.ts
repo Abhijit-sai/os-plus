@@ -65,6 +65,19 @@ function mondayOfWeek(value: string) {
   return date.toISOString().slice(0, 10);
 }
 
+export function previousContributionWeek(today = new Date()) {
+  const end = new Date(`${mondayOfWeek(today.toISOString())}T00:00:00.000Z`);
+  end.setUTCDate(end.getUTCDate() - 1);
+  const start = new Date(end);
+  start.setUTCDate(start.getUTCDate() - 6);
+  return { startDate: start.toISOString().slice(0, 10), endDate: end.toISOString().slice(0, 10) };
+}
+
+export function formatContributionPeriod(startDate: string, endDate: string) {
+  const formatter = new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  return formatter.formatRange(new Date(`${startDate}T00:00:00.000Z`), new Date(`${endDate}T00:00:00.000Z`));
+}
+
 export function aggregateWorkerContributions(logs: WorkerContributionLog[]) {
   const summaries = new Map<string, WorkerContributionSummary & { stageIds: Set<string> }>();
 
@@ -91,6 +104,60 @@ export function aggregateWorkerContributions(logs: WorkerContributionLog[]) {
   return [...summaries.values()]
     .map(({ stageIds, ...summary }) => ({ ...summary, completedStages: stageIds.size }))
     .sort((first, second) => first.workerId.localeCompare(second.workerId));
+}
+
+type ContributionOption = { id: string; name: string };
+
+export function selectWeeklyUnitLeaders({
+  logs, itemTypes, stages, workgroups, workers
+}: {
+  logs: WorkerContributionLog[];
+  itemTypes: ContributionOption[];
+  stages: ContributionOption[];
+  workgroups: ContributionOption[];
+  workers: ContributionOption[];
+}) {
+  const itemTypeNames = new Map(itemTypes.map(({ id, name }) => [id, name]));
+  const stageNames = new Map(stages.map(({ id, name }) => [id, name]));
+  const workgroupNames = new Map(workgroups.map(({ id, name }) => [id, name]));
+  const workerNames = new Map(workers.map(({ id, name }) => [id, name]));
+  const scopes = new Map<string, { itemTypeId: string; stageId: string; workgroupId: string; label: string; logs: WorkerContributionLog[] }>();
+
+  for (const log of logs) {
+    const itemType = itemTypeNames.get(log.itemTypeId);
+    const stage = stageNames.get(log.stageId);
+    const workgroup = log.workgroupId && workgroupNames.get(log.workgroupId);
+    if (!itemType || !stage || !workgroup || !log.workgroupId || !workerNames.has(log.workerId)) continue;
+    const key = JSON.stringify([log.itemTypeId, log.stageId, log.workgroupId]);
+    const scope = scopes.get(key) ?? {
+      itemTypeId: log.itemTypeId,
+      stageId: log.stageId,
+      workgroupId: log.workgroupId,
+      label: `${stage} · ${itemType} · ${workgroup}`,
+      logs: []
+    };
+    scope.logs.push(log);
+    scopes.set(key, scope);
+  }
+
+  const eligible = Array.from(scopes.values(), ({ logs: scopeLogs, ...scope }) => ({
+    ...scope,
+    ranks: aggregateWorkerContributions(scopeLogs)
+      .filter((worker) => worker.creditedUnits > 0)
+      .map(({ workerId, creditedUnits }) => ({ workerId, name: workerNames.get(workerId) ?? "Worker", creditedUnits }))
+      .sort((a, b) => b.creditedUnits - a.creditedUnits || a.name.localeCompare(b.name) || a.workerId.localeCompare(b.workerId))
+  })).filter((scope) => scope.ranks.length >= 2);
+
+  // Show one comparable group, preferring the one with the most workers with recorded units.
+  eligible.sort((a, b) => b.ranks.length - a.ranks.length || a.label.localeCompare(b.label));
+  const selected = eligible[0];
+  return selected ? {
+    ...selected,
+    ranks: selected.ranks.slice(0, 3).map((worker, _index, leaders) => ({
+      ...worker,
+      rank: leaders.findIndex((entry) => entry.creditedUnits === worker.creditedUnits) + 1
+    }))
+  } : null;
 }
 
 export function aggregateContributionCategories(logs: WorkerContributionLog[]) {

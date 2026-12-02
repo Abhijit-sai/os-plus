@@ -27,7 +27,7 @@ export async function getDashboardPageData() {
         .limit(200),
       readReportPages((from, to) => supabase
         .from("order_items")
-        .select("id, order_id, name, workflow_id, expected_completion_date, item_status, final_price")
+        .select("id, order_id, name, workflow_id, expected_completion_date, item_status, final_price, delivery_type_override")
         .eq("tenant_id", context.tenant.id)
         .is("deleted_at", null)
         .order("created_at", { ascending: false })
@@ -39,7 +39,7 @@ export async function getDashboardPageData() {
         .is("deleted_at", null),
       supabase
         .from("item_stage_instances")
-        .select("id, workflow_instance_id, order_item_id, stage_master_id, sequence_number, status, started_at, completed_at, updated_at")
+        .select("id, workflow_instance_id, order_item_id, stage_master_id, sequence_number, status, started_at, completed_at, updated_at, notes")
         .eq("tenant_id", context.tenant.id)
         .is("deleted_at", null),
       supabase
@@ -109,6 +109,23 @@ export async function getDashboardPageData() {
     dues: dues.data ?? [],
     attendance: attendance.data ?? []
   };
+}
+
+export async function getDashboardAttentionOrderReferences(orderIds: string[]) {
+  if (!orderIds.length) return [];
+
+  const context = await requireTenantContext();
+  assertPermission(context.membership.role, "dashboard:view");
+  const supabase = createSupabaseServiceRoleClient();
+  const { data, error } = await supabase
+    .from("operational_orders")
+    .select("id, order_number, reference_order_id, delivery_type")
+    .eq("tenant_id", context.tenant.id)
+    .in("id", orderIds)
+    .is("deleted_at", null);
+  if (error) throw new Error(`Unable to load dashboard order references: ${error.message}`);
+
+  return data ?? [];
 }
 
 async function readReportPages<T>(buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>) {

@@ -4,7 +4,11 @@ const config={
   agentRules:false,
   distDir:process.env.SHOPIFY_PREVIEW_DIST_DIR||".next",
   async rewrites() {
-    return [{ source: "/production", destination: "/operations/production" }];
+    return [
+      { source: "/production", destination: "/operations/production" },
+      { source: "/dashboard", destination: "/operations/dashboard" },
+      { source: "/dashboard/workers", destination: "/operations/contributions" }
+    ];
   }
 };
 export default config;

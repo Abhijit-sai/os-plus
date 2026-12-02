@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 
 import { getProductionItemPageData, getProductionPageData } from "@/features/production/queries";
+import { deliveryDayOffset } from "@/features/orders/delivery-date";
 import { StatusBadge } from "@/components/design-system/status-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { ItemTypeIcon } from "@/components/item-types/item-type-icon";
@@ -26,17 +27,6 @@ const deliveryLabels: Record<DeliveryType, string> = {
   self_delivery: "Self delivery",
   courier: "Courier"
 };
-
-function daysUntil(date: string | null) {
-  if (!date) {
-    return null;
-  }
-
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const target = new Date(`${date}T00:00:00`);
-  return Math.ceil((target.getTime() - today.getTime()) / 86_400_000);
-}
 
 function formatDate(value: string | null) {
   if (!value) {
@@ -182,7 +172,7 @@ export default async function ProductionPage({
       ? (stageInstancesByWorkflowInstanceId.get(workflowInstance.id) ?? []).sort((a, b) => a.sequence_number - b.sequence_number)
       : [];
     const completedStageCount = itemStageInstances.filter((stageInstance) => stageInstance.status === "completed").length;
-    const dueInDays = daysUntil(item.expected_completion_date);
+    const dueInDays = deliveryDayOffset(item.expected_completion_date);
     // A completed workflow is production progress; only the recorded item state proves delivery.
     const isDelivered = item.item_status === "delivered";
     const isProductionComplete = !isDelivered && ["completed", "ready_for_pickup", "ready_for_dispatch", "dispatched"].includes(item.item_status);

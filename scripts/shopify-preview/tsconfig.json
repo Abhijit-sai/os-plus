@@ -24,6 +24,8 @@
     "paths": {
       "@/features/customers/actions": ["./mock-customer-actions.ts"],
       "@/features/customers/queries": ["./mock-operational-data.ts"],
+      "@/features/dashboard/queries": ["./mock-dashboard-data.ts"],
+      "@/components/leads/waiting-widget": ["./mock-dashboard-data.ts"],
       "@/features/orders/queries": ["./mock-operational-data.ts"],
       "@/features/orders/shopify-imported": ["./mock-operational-data.ts"],
       "@/features/production/queries": ["./mock-operational-data.ts"],

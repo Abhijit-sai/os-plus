@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { MetricCard } from "@/components/dashboard/metric-card";
+import { WeeklyWorkerLeaderboard } from "@/components/dashboard/weekly-worker-leaderboard";
 import {
   AttendanceStackedBarChart,
   SalesBarChart,
@@ -32,7 +33,16 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Dialog } from "@/components/ui/dialog";
-import { getDashboardPageData } from "@/features/dashboard/queries";
+import { getDashboardAttentionOrderReferences, getDashboardPageData } from "@/features/dashboard/queries";
+import { hasPermission } from "@/lib/permissions/roles";
+import { indiaBusinessDate } from "@/features/orders/delivery-date";
+import type { DeliveryType } from "@/types/database";
+
+const deliveryLabels: Record<DeliveryType, string> = {
+  store_pickup: "Store pickup",
+  self_delivery: "Self delivery",
+  courier: "Courier",
+};
 
 type DashboardTab =
   | "overview"
@@ -58,13 +68,8 @@ function toIsoDate(date: Date) {
 
 function addDays(date: Date, days: number) {
   const next = new Date(date);
-  next.setDate(next.getDate() + days);
+  next.setUTCDate(next.getUTCDate() + days);
   return next;
-}
-
-function startOfToday() {
-  const now = new Date();
-  return new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
 function formatDate(date: string | null) {
@@ -75,7 +80,8 @@ function formatDate(date: string | null) {
   return new Intl.DateTimeFormat("en-IN", {
     day: "2-digit",
     month: "short",
-  }).format(new Date(`${date}T00:00:00`));
+    timeZone: "UTC",
+  }).format(new Date(`${date}T00:00:00Z`));
 }
 
 function formatMoney(amount: number) {
@@ -91,14 +97,13 @@ function buildHref(tab: DashboardTab, salesMode: SalesMode) {
   return `/dashboard?${params.toString()}`;
 }
 
-function getLastDays(days: number) {
-  const today = startOfToday();
+function getLastDays(today: Date, days: number) {
   return Array.from({ length: days }, (_, index) => {
     const date = addDays(today, index - (days - 1));
     return {
       date: toIsoDate(date),
       label: new Intl.DateTimeFormat("en-IN", {
-        day: "2-digit",
+        day: "2-digit", timeZone: "UTC",
         month: "short",
       }).format(date),
     };
@@ -201,12 +206,12 @@ export default async function DashboardPage({
   const salesMode: SalesMode =
     resolvedSearchParams?.salesMode === "count" ? "count" : "amount";
   const data = await getDashboardPageData();
-  const today = startOfToday();
-  const todayIso = toIsoDate(today);
+  const todayIso = indiaBusinessDate();
+  const today = new Date(`${todayIso}T00:00:00Z`);
   const dueSoonIso = toIsoDate(addDays(today, 2));
-  const salesDays = getLastDays(14);
-  const workerDays = getLastDays(7);
-  const attendanceDays = getLastDays(7);
+  const salesDays = getLastDays(today, 14);
+  const workerDays = getLastDays(today, 7);
+  const attendanceDays = getLastDays(today, 7);
   const orderById = new Map(data.orders.map((order) => [order.id, order]));
   const workflowById = new Map(
     data.workflows.map((workflow) => [workflow.id, workflow]),
@@ -255,26 +260,25 @@ export default async function DashboardPage({
     .filter((worker) => worker.status === "active")
     .slice(0, 8)
     .map((worker) => worker.name);
+  const activityDates = data.workLogs.map((log) => ({
+    workerId: log.worker_id,
+    completed: log.completed_at && indiaBusinessDate(new Date(log.completed_at)),
+    started: log.started_at && indiaBusinessDate(new Date(log.started_at)),
+    updated: log.updated_at && indiaBusinessDate(new Date(log.updated_at))
+  }));
   const workerChartData: WorkerChartPoint[] = workerDays.map((day) => {
     const point: WorkerChartPoint = { label: day.label };
 
     for (const worker of data.workers.filter((entry) =>
       workerNames.includes(entry.name),
     )) {
-      const logs = data.workLogs.filter((log) => log.worker_id === worker.id);
+      const logs = activityDates.filter((log) => log.workerId === worker.id);
       const completedCount = logs.filter(
-        (log) => log.completed_at?.slice(0, 10) === day.date,
+        (log) => log.completed === day.date,
       ).length;
-      const touchedCount = logs.filter((log) => {
-        const touchedDates = [
-          log.started_at?.slice(0, 10),
-          log.updated_at?.slice(0, 10),
-        ].filter(Boolean);
-        return (
-          touchedDates.includes(day.date) &&
-          log.completed_at?.slice(0, 10) !== day.date
-        );
-      }).length;
+      const touchedCount = logs.filter((log) =>
+        (log.started === day.date || log.updated === day.date) && log.completed !== day.date
+      ).length;
 
       point[worker.name] = completedCount + touchedCount * 0.5;
     }
@@ -371,7 +375,8 @@ export default async function DashboardPage({
       !isCompletedItem(item.item_status),
   );
   const blockedItems = data.items.filter(
-    (item) => item.item_status === "blocked",
+    (item) => !isCompletedItem(item.item_status) &&
+      (item.item_status === "blocked" || currentStageByItemId.get(item.id)?.status === "blocked"),
   );
   const staleReadyItems = data.items.filter(
     (item) => currentStageByItemId.get(item.id)?.status === "ready_to_start",
@@ -452,22 +457,34 @@ export default async function DashboardPage({
       })),
   ].slice(0, 10);
 
-  const showSales = activeTab === "overview" || activeTab === "sales";
-  const showProduction =
-    activeTab === "overview" ||
-    activeTab === "production" ||
-    activeTab === "alerts";
-  const showWorkers = activeTab === "overview" || activeTab === "workers";
-  const showFinance =
-    activeTab === "overview" ||
-    activeTab === "finance" ||
-    activeTab === "alerts";
+  const showOverview = activeTab === "overview";
+  const showSales = showOverview || activeTab === "sales";
+  const showProduction = activeTab === "production" || activeTab === "alerts";
+  const showWorkers = activeTab === "workers";
+  const showFinance = activeTab === "finance" || activeTab === "alerts";
+  const canViewLeaderboard = hasPermission(data.context.membership.role, "worker_contributions:view");
+  const dueItems = [...delayedItems, ...dueSoonItems];
+  const overviewQueues = [
+    { label: "Blocked", items: blockedItems, href: "/production?queue=blocked", color: "border-red-200 bg-red-50 dark:border-red-500/40 dark:bg-red-500/10", status: "blocked" },
+    { label: "Due soon or late", items: dueItems, href: "/production?queue=due_soon", color: "border-amber-200 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-500/10", status: "due soon" },
+    { label: "Ready handoff", hint: "Awaiting confirmed delivery", items: readyHandoffItems, href: "/production?queue=completed", color: "border-emerald-200 bg-emerald-50 dark:border-emerald-500/40 dark:bg-emerald-500/10", status: "handoff" }
+  ];
+  const overviewItems: { item: (typeof data.items)[number]; status: string }[] = [];
+  if (showOverview) {
+    for (const queue of overviewQueues) {
+      const item = queue.items.find((entry) => !overviewItems.some((shown) => shown.item.id === entry.id));
+      if (item) overviewItems.push({ item, status: queue.status });
+    }
+  }
+  const overviewOrderIds = [...new Set(overviewItems.map(({ item }) => item.order_id))];
+  const overviewOrders = overviewOrderIds.length ? await getDashboardAttentionOrderReferences(overviewOrderIds).catch(() => []) : [];
+  const references = new Map(overviewOrders.map((order) => [order.id, order]));
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Dashboard"
-        description={`${data.context.tenant.store_name} business command center: sales, production control, worker productivity, finance pressure, and alerts.`}
+        description={data.context.tenant.store_name}
       />
 
       <Suspense fallback={null}><ChatWaitingWidget/></Suspense>
@@ -485,25 +502,75 @@ export default async function DashboardPage({
             </Button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            asChild
-            size="sm"
-            variant={salesMode === "amount" ? "default" : "outline"}
-          >
-            <Link href={buildHref(activeTab, "amount")}>Amount</Link>
-          </Button>
-          <Button
-            asChild
-            size="sm"
-            variant={salesMode === "count" ? "default" : "outline"}
-          >
-            <Link href={buildHref(activeTab, "count")}>Count</Link>
-          </Button>
-        </div>
       </CommandBar>
 
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-7">
+      {showOverview && <>
+        <section aria-labelledby="dashboard-today" className="space-y-3">
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h3 id="dashboard-today" className="text-lg font-semibold">Today</h3>
+            <p className="text-sm text-muted-foreground">{formatDate(todayIso)}</p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-3 sm:gap-3">
+            {overviewQueues.map((queue) => (
+              <Link key={queue.label} href={queue.href} className="relative rounded-xl transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">
+                <MetricCard label={queue.label} value={queue.items.length} hint={queue.hint} className={`h-full shadow-none [&>div]:pr-10 ${queue.color}`} />
+                <ArrowUpRight className="absolute right-4 top-4 size-4 text-muted-foreground" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+        </section>
+
+        <div className={`grid items-start gap-4 ${canViewLeaderboard ? "lg:grid-cols-[minmax(0,1fr)_minmax(17rem,34%)]" : ""}`}>
+          <Card aria-labelledby="dashboard-needs-attention">
+            <CardHeader className="flex-row items-baseline justify-between gap-2 space-y-0">
+              <CardTitle id="dashboard-needs-attention" className="text-base">Needs attention</CardTitle>
+              <Link href={buildHref("alerts", salesMode)} className="shrink-0 text-sm text-muted-foreground underline-offset-4 hover:text-foreground hover:underline">All alerts</Link>
+            </CardHeader>
+            <CardContent className="p-0">
+              {overviewItems.length ? (
+                <div className="divide-y border-t">
+                  {overviewItems.map(({ item, status }) => {
+                    const order = references.get(item.order_id);
+                    const stage = currentStageByItemId.get(item.id);
+                    const deliveryType = item.delivery_type_override ?? order?.delivery_type;
+                    const contextLabel = status === "handoff"
+                      ? deliveryType ? deliveryLabels[deliveryType] : order ? "Delivery not assigned" : undefined
+                      : status === "blocked" && stage?.status === "blocked" && stage.notes?.trim()
+                        ? stage.notes.trim()
+                        : stage && stageById.get(stage.stage_master_id)?.name;
+                    const statusLabel = status === "handoff" ? item.item_status
+                      : status === "due soon" && item.expected_completion_date === todayIso ? "due today"
+                      : status === "due soon" && item.expected_completion_date && item.expected_completion_date < todayIso ? "delayed"
+                      : status;
+                    return (
+                      <Link key={item.id} href={`/production/items/${item.id}/workflow`}
+                        className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 rounded-sm px-4 py-3 text-sm transition-colors hover:bg-muted/40 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+                        <div className="min-w-0">
+                          <p className="font-medium [overflow-wrap:anywhere]">{item.name}</p>
+                          {(order || contextLabel) && <p className="mt-0.5 line-clamp-2 break-words text-xs text-muted-foreground" title={contextLabel || undefined}>
+                            {[order?.reference_order_id?.trim() ? `Ref ${order.reference_order_id.trim()}` : order?.order_number, contextLabel].filter(Boolean).join(" · ")}
+                          </p>}
+                        </div>
+                        <span className="flex max-w-36 items-start justify-end gap-2">
+                          <StatusBadge value={statusLabel} />
+                          <ArrowUpRight className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              ) : <p className="px-4 pb-4 text-sm text-muted-foreground">No workshop items need attention right now.</p>}
+            </CardContent>
+          </Card>
+          {canViewLeaderboard && <Suspense fallback={<Card className="p-4 text-sm text-muted-foreground">Loading weekly contributions…</Card>}>
+            <WeeklyWorkerLeaderboard />
+          </Suspense>}
+        </div>
+      </>}
+
+      <section aria-label="Business snapshot" className="space-y-3">
+      {showOverview && <h3 className="text-lg font-semibold">Business snapshot</h3>}
+      <div className={`grid grid-cols-2 gap-3 lg:grid-cols-3 ${showOverview ? "xl:grid-cols-6" : "xl:grid-cols-7"}`}>
         <MetricCard
           label="Active orders"
           value={activeOrders.length}
@@ -514,13 +581,13 @@ export default async function DashboardPage({
           value={delayedItems.length}
           hint="Past expected date"
         />
-        <Link href="/production?queue=completed">
+        {!showOverview && <Link href="/production?queue=completed">
           <MetricCard
             label="Ready handoff"
             value={readyHandoffItems.length}
             hint="Production complete; awaiting delivery"
           />
-        </Link>
+        </Link>}
         <Link href="/production?queue=delivered">
           <MetricCard
             label="Delivered items"
@@ -544,6 +611,7 @@ export default async function DashboardPage({
           hint={`${manualPayables.length} manual records`}
         />
       </div>
+      </section>
 
       {showSales ? (
         <AnalyticsCard
@@ -587,11 +655,19 @@ export default async function DashboardPage({
             </ChartPane>
           }
         >
+          <nav aria-label="Sales measure" className="mb-3 flex flex-wrap gap-2">
+            <Button asChild size="sm" variant={salesMode === "amount" ? "default" : "outline"}>
+              <Link href={buildHref(activeTab, "amount")} aria-current={salesMode === "amount" ? "true" : undefined}>Amount</Link>
+            </Button>
+            <Button asChild size="sm" variant={salesMode === "count" ? "default" : "outline"}>
+              <Link href={buildHref(activeTab, "count")} aria-current={salesMode === "count" ? "true" : undefined}>Count</Link>
+            </Button>
+          </nav>
           <SalesBarChart data={salesChartData} mode={salesMode} />
         </AnalyticsCard>
       ) : null}
 
-      <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
+      {(showWorkers || showFinance) && <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">
         {showWorkers ? (
           <AnalyticsCard
             title="Worker Productivity"
@@ -690,7 +766,7 @@ export default async function DashboardPage({
             </CardContent>
           </Card>
         ) : null}
-      </div>
+      </div>}
 
       {showProduction ? (
         <div className="grid gap-5 xl:grid-cols-[1.1fr_0.9fr]">

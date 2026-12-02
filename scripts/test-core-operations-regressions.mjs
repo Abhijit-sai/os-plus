@@ -28,6 +28,7 @@ const ui={
  '@/components/production/production-filter-bar':{ProductionFilterBar:()=>null},
  '@/components/production/item-workflow-panel':{ItemWorkflowPanel:()=>null},
  '@/lib/permissions/roles':load('src/lib/permissions/roles.ts',{}),
+ '@/features/orders/delivery-date':load('src/features/orders/delivery-date.ts',{}),
 };
 function productionData({status='completed',lastName='Dispatch',workflowStatus='completed',stageStatus='completed'}={}){
  return {context:{membership:{role:'owner_admin'}},shopifySummaries:[],orders:[{id:'order',order_number:'FIXTURE-ONLY',customer_id:'customer',source:'walk_in'}],
@@ -48,12 +49,20 @@ test('stage names cannot manufacture customer delivery; delivered items remain d
  assert.ok(!(await production({queue:'delivered'},{lastName:'Delivery preparation'})).includes('Finished fixture shirt'),'A stage name must not be treated as proof of delivery');
  assert.ok((await production({queue:'delivered'},{status:'delivered',lastName:'Handover check'})).includes('Finished fixture shirt'));
 });
+test('dashboard and production use the same India business day across UTC midnight',()=>{
+ const { indiaBusinessDate, deliveryDayOffset } = ui['@/features/orders/delivery-date'];
+ const evening = new Date('2026-12-01T18:31:00Z');
+ assert.equal(indiaBusinessDate(evening), '2026-12-02');
+ assert.equal(deliveryDayOffset('2026-12-02', evening), 0);
+ assert.equal(deliveryDayOffset('2026-12-01', evening), -1);
+});
 test('main dashboard exposes delivered products and finished production awaiting handoff',async()=>{
  const item=productionData().items[0];
- const data={context:{tenant:{store_name:'Fixture shop'}},orders:[],orderPayments:[],items:[item,{...item,id:'delivered',item_status:'delivered'}],workflowInstances:[],stageInstances:[],workflows:[],stages:[],workLogs:[],workers:[],expenses:[],dues:[],attendance:[]};
+ const data={context:{tenant:{store_name:'Fixture shop'},membership:{role:'owner_admin'}},orders:[],orderPayments:[],items:[item,{...item,id:'delivered',item_status:'delivered'}],workflowInstances:[],stageInstances:[],workflows:[],stages:[],workLogs:[],workers:[],expenses:[],dues:[],attendance:[]};
  const {default:Page}=load('src/app/(tenant)/dashboard/page.tsx',{...ui,
-  '@/features/dashboard/queries':{getDashboardPageData:async()=>data},
+  '@/features/dashboard/queries':{getDashboardPageData:async()=>data,getDashboardAttentionOrderReferences:async()=>[]},
   '@/components/leads/waiting-widget':{ChatWaitingWidget:()=>null},
+  '@/components/dashboard/weekly-worker-leaderboard':{WeeklyWorkerLeaderboard:()=>React.createElement('p',null,'Fixture leaderboard')},
   '@/components/layout/command-bar':{CommandBar:children},
   '@/components/ui/dialog':{Dialog:children},
   '@/components/dashboard/analytics-charts':{SalesBarChart:()=>null,AttendanceStackedBarChart:()=>null,WorkerLineChart:()=>null},
@@ -62,6 +71,12 @@ test('main dashboard exposes delivered products and finished production awaiting
  const html=renderToStaticMarkup(await Page({searchParams:Promise.resolve({})}));
  assert.match(html,/data-metric="Delivered items">1</,'Delivered products need an explicit dashboard count');
  assert.match(html,/data-metric="Ready handoff">1</,'Finished production must remain visible for handoff');
+ assert.match(html,/Fixture leaderboard/);
+ const alerts = renderToStaticMarkup(await Page({searchParams:Promise.resolve({tab:'alerts'})}));
+ assert.match(alerts,/Attention Queue/);
+ assert.doesNotMatch(alerts,/Fixture leaderboard/);
+ data.context.membership.role = 'manager';
+ assert.doesNotMatch(renderToStaticMarkup(await Page({searchParams:Promise.resolve({})})),/Fixture leaderboard/);
 });
 const ids={tenant:'10000000-0000-4000-8000-000000000001',customer:'10000000-0000-4000-8000-000000000002',type:'10000000-0000-4000-8000-000000000003',workflow:'10000000-0000-4000-8000-000000000004',order:'10000000-0000-4000-8000-000000000005',upi:'10000000-0000-4000-8000-000000000006',foreignMode:'10000000-0000-4000-8000-000000000007'};
 function orderHarness(role='manager',failTable=null){

@@ -123,6 +123,7 @@ test('the production list and board find items by Shopify reference or internal 
     'next/link': { __esModule: true, default: ({ children, scroll, ...props }) => React.createElement('a', props, children) },
     'lucide-react': { AlertCircle: noop, ArrowUpRight: noop, Circle: noop, GitBranch: noop, PlayCircle: noop, UserRound: noop, X: noop },
     '@/features/production/queries': { getProductionPageData: async () => data },
+    '@/features/orders/delivery-date': { deliveryDayOffset: () => null },
     '@/lib/permissions/roles': { hasPermission },
     '@/components/design-system/status-badge': { StatusBadge: noop },
     '@/components/layout/page-header': { PageHeader: noop },

@@ -6,6 +6,8 @@ import {
   aggregateWorkerContributions,
   buildWeeklyContributionTrend,
   filterWorkerContributionLogs,
+  previousContributionWeek,
+  selectWeeklyUnitLeaders,
 } from "../src/features/dashboard/worker-contributions.ts";
 
 const logs = [
@@ -62,6 +64,32 @@ const logs = [
     workerId: "worker-b",
   },
 ];
+
+assert.deepEqual(previousContributionWeek(new Date("2026-12-02T12:00:00Z")), { startDate: "2026-11-23", endDate: "2026-11-29" });
+assert.deepEqual(previousContributionWeek(new Date("2027-01-04T00:00:00Z")), { startDate: "2026-12-28", endDate: "2027-01-03" });
+const leaderboardOptions = {
+  itemTypes: [{ id: "shirt", name: "Shirts" }, { id: "pant", name: "Pants" }],
+  stages: [{ id: "stitching", name: "Stitching" }, { id: "painting", name: "Paint" }],
+  workgroups: [{ id: "tailors", name: "Tailors" }, { id: "painters", name: "Painters" }],
+  workers: [{ id: "worker-a", name: "Amir" }, { id: "worker-b", name: "Maya" }, { id: "worker-c", name: "Reena" }]
+};
+const leaders = selectWeeklyUnitLeaders({
+  ...leaderboardOptions,
+  logs: [
+    ...logs,
+    { ...logs[1], workerId: "worker-c", creditedUnits: 0.6 },
+    { ...logs[1], workgroupId: "painters", creditedUnits: 100 },
+    { ...logs[1], itemTypeId: "pant", creditedUnits: 100 },
+    { ...logs[1], workgroupId: null, creditedUnits: 100 }
+  ]
+});
+assert.equal(leaders.label, "Stitching · Shirts · Tailors");
+assert.equal(leaders.workgroupId, "tailors");
+assert.deepEqual(leaders.ranks.map(({ rank, name, creditedUnits }) => [rank, name, creditedUnits]), [
+  [1, "Amir", 0.6], [1, "Reena", 0.6], [3, "Maya", 0.4]
+]);
+assert.equal(leaders.ranks.some((row) => "contributionAmount" in row), false);
+assert.equal(selectWeeklyUnitLeaders({ ...leaderboardOptions, logs: [logs[0], logs[2]] }), null);
 
 assert.deepEqual(aggregateWorkerContributions(logs), [
   {
