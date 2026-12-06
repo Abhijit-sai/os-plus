@@ -513,6 +513,7 @@ export type OrderLine = TenantOwnedBase & {
 
 export type OrderItem = TenantOwnedBase & {
   order_id: string;
+  catalogue_snapshot?: Json | null;
   item_type_id: string;
   customer_measurement_id: string | null;
   standard_size_id: string | null;
@@ -1468,10 +1469,17 @@ export type Database = {
         Update: Partial<Omit<OrderLine, "id" | "tenant_id" | "created_at">>;
         Relationships: [TenantRelationship];
       };
+      shopify_order_item_links: {
+        Row: { tenant_id: string; order_id: string; order_item_id: string; line_gid: string };
+        Insert: never;
+        Update: never;
+        Relationships: [TenantRelationship];
+      };
       order_items: {
         Row: OrderItem;
         Insert: TenantOwnedInsertBase & {
           order_id: string;
+          catalogue_snapshot?: Json | null;
           item_type_id: string;
           customer_measurement_id?: string | null;
           standard_size_id?: string | null;

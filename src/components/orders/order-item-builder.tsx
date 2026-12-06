@@ -7,6 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { ChoiceChips, DiscountFields, NumberStepper, OptionalOrderField } from "./order-form-controls";
+import { GarmentCataloguePicker } from "./garment-catalogue-picker";
+import { GarmentReferenceImages } from "./garment-reference-images";
+import type { CatalogueSearch, CatalogueVariant } from "@/features/orders/catalogue-contract";
+import { discountAmount, type DiscountMode } from "@/features/orders/totals";
 import type { CustomerMeasurement, ItemTypeMeasurementField, ItemTypeStandardSize, Json } from "@/types/database";
 
 type Option = {
@@ -35,6 +40,8 @@ type StandardSizeOption = Pick<
   ItemTypeStandardSize,
   "id" | "item_type_id" | "size_label" | "measurement_data_json" | "sort_order" | "is_active" | "updated_at"
 >;
+
+const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 
 const deliveryOptions = [
   { value: "store_pickup", label: "Store pickup" },
@@ -333,6 +340,7 @@ export function OrderItemBuilder({
   standardSizes,
   selectedCustomerId,
   guided = false,
+  catalogueSearch,
 }: {
   itemTypes: Option[];
   workflows: Option[];
@@ -341,6 +349,7 @@ export function OrderItemBuilder({
   standardSizes: StandardSizeOption[];
   selectedCustomerId?: string;
   guided?: boolean;
+  catalogueSearch?: CatalogueSearch;
 }) {
   const [rowIds, setRowIds] = React.useState(["row_1"]);
   const [availableMeasurementRecords, setAvailableMeasurementRecords] = React.useState(measurements);
@@ -350,6 +359,26 @@ export function OrderItemBuilder({
   const [fitReferenceByRowId, setFitReferenceByRowId] = React.useState<Record<string, string>>({});
   const itemTypeById = React.useMemo(() => new Map(itemTypes.map((itemType) => [itemType.id, itemType])), [itemTypes]);
   const customerIdRef = React.useRef(selectedCustomerId ?? "");
+  type Commerce = { quantity: string; price: string; discount: number; mode: DiscountMode; variant?: CatalogueVariant };
+  const emptyCommerce: Commerce = { quantity: "1", price: "0", discount: 0, mode: "amount" };
+  const [commerceByRowId, setCommerceByRowId] = React.useState<Record<string, Commerce>>({});
+
+  function updateCommerce(rowId: string, changes: Partial<Commerce>) {
+    setCommerceByRowId((current) => ({ ...current, [rowId]: { ...(current[rowId] ?? emptyCommerce), ...changes } }));
+  }
+
+  function chooseItemType(rowId: string, typeId: string) {
+    const defaultWorkflowId = guided ? itemTypeById.get(typeId)?.default_workflow_id : undefined;
+    const compatible = (option: Option) => !option.item_type_id || !typeId || option.item_type_id === typeId;
+    setItemTypeByRowId((current) => ({ ...current, [rowId]: typeId }));
+    setWorkflowByRowId((current) => ({
+      ...current,
+      [rowId]: workflows.find((workflow) => workflow.id === defaultWorkflowId && compatible(workflow))?.id
+        ?? workflows.find((workflow) => workflow.id === current[rowId] && compatible(workflow))?.id
+        ?? "",
+    }));
+    setFitReferenceByRowId((current) => ({ ...current, [rowId]: "" }));
+  }
 
   React.useEffect(() => {
     function handleCustomerSelection(event: Event) {
@@ -374,6 +403,11 @@ export function OrderItemBuilder({
 
   function removeRow(rowId: string) {
     setRowIds((current) => (current.length === 1 ? current : current.filter((id) => id !== rowId)));
+    setCommerceByRowId((current) => {
+      const next = { ...current };
+      delete next[rowId];
+      return next;
+    });
     setItemTypeByRowId((current) => {
       const next = { ...current };
       delete next[rowId];
@@ -396,6 +430,11 @@ export function OrderItemBuilder({
         <div className="divide-y border-y">
           {rowIds.map((rowId, index) => {
             const selectedItemTypeId = itemTypeByRowId[rowId] ?? "";
+            const commerce = commerceByRowId[rowId] ?? emptyCommerce;
+            const lineSubtotal = Number(commerce.price) * Number(commerce.quantity);
+            const lineTotal = Math.max(0, lineSubtotal - discountAmount(lineSubtotal, commerce.discount, commerce.mode));
+            const itemNameId = `itemName_${rowId}`;
+            const numberedLabel = rowIds.length > 1 ? ` ${index + 1}` : "";
             const availableWorkflows = workflows.filter(
               (workflow) =>
                 !workflow.item_type_id ||
@@ -439,14 +478,56 @@ export function OrderItemBuilder({
               <div key={rowId} className="min-w-0 space-y-4 py-4">
                 <input type="hidden" name="itemRowId" value={rowId} />
                 <div className="flex items-end gap-3">
-                  <div className="grid min-w-0 flex-1 gap-2">
-                    <Label htmlFor={`itemName_${rowId}`}>{guided ? "Garment name" : "Item name"}{rowIds.length > 1 ? ` ${index + 1}` : ""}</Label>
-                    <Input id={`itemName_${rowId}`} name={`itemName_${rowId}`} className="min-h-11" required={index === 0} />
-                  </div>
+                  {guided ? (
+                    <div data-garment-picker className="min-w-0 flex-1">
+                      <GarmentCataloguePicker id={itemNameId} label={"Garment name" + numberedLabel} required={index === 0}
+                        variant={commerce.variant} search={catalogueSearch}
+                        onSelect={(variant) => {
+                          updateCommerce(rowId, { variant, ...(variant ? { price: variant.currency === "INR" ? variant.price.toFixed(2) : "" } : {}) });
+                          if (variant) requestAnimationFrame(() => document.getElementById(itemNameId)?.dispatchEvent(new Event("input", { bubbles: true })));
+                        }} />
+                    </div>
+                  ) : (
+                    <div className="grid min-w-0 flex-1 gap-2">
+                      <Label htmlFor={itemNameId}>{"Item name" + numberedLabel}</Label>
+                      <Input id={itemNameId} name={itemNameId} className="min-h-11" required={index === 0} />
+                    </div>
+                  )}
                   {rowIds.length > 1 && <Button type="button" variant="ghost" size="icon" className="size-11" onClick={() => removeRow(rowId)} aria-label={`Remove item ${index + 1}`}>
                     <Trash2 className="h-4 w-4" aria-hidden="true" />
                   </Button>}
                 </div>
+                {guided ? (
+                  <div className="space-y-4">
+                    <ChoiceChips name={`itemTypeId_${rowId}`} label="Garment type" value={selectedItemTypeId}
+                      options={itemTypes.map(({ id, name }) => ({ value: id, label: name }))}
+                      onChange={(id) => chooseItemType(rowId, id)} />
+                    <ChoiceChips name={`workflowId_${rowId}`} label="Workflow" value={workflowByRowId[rowId] ?? ""}
+                      options={availableWorkflows.map(({ id, name }) => ({ value: id, label: name }))}
+                      onChange={(id) => setWorkflowByRowId((current) => ({ ...current, [rowId]: id }))} />
+                    {workflowDescription && <p className="text-sm text-muted-foreground">{workflowDescription}</p>}
+                    <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
+                      <div className="grid min-w-0 flex-1 basis-40 gap-2">
+                        <Label htmlFor={`itemUnitPrice_${rowId}`}>Unit price</Label>
+                        <Input id={`itemUnitPrice_${rowId}`} name={`itemUnitPrice_${rowId}`} type="number" min="0" step="0.01" required
+                          value={commerce.price} onChange={(event) => updateCommerce(rowId, { price: event.target.value })}
+                          className="min-h-11" />
+                        <OptionalOrderField label="Add item discount" activeLabel="Hide item discount">
+                          <DiscountFields name="itemDiscount" suffix={"_" + rowId} label="Item discount"
+                            onChange={(discount, mode) => updateCommerce(rowId, { discount, mode })} />
+                        </OptionalOrderField>
+                      </div>
+                      <NumberStepper id={`itemQuantity_${rowId}`} name={`itemQuantity_${rowId}`} min={1} step="1"
+                        value={commerce.quantity} label="Quantity" buttonLabel="quantity"
+                        onChange={(quantity) => updateCommerce(rowId, { quantity })} />
+                      <div className="grid gap-2 text-sm">
+                        <p className="font-medium">Line total</p>
+                        <p className="py-2 font-semibold tabular-nums">{currency.format(lineTotal)}</p>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.5fr)]">
                 <div className="col-span-2 grid min-w-0 gap-2 sm:col-span-1">
                   <Label htmlFor={`itemTypeId_${rowId}`}>
@@ -457,19 +538,7 @@ export function OrderItemBuilder({
                     name={`itemTypeId_${rowId}`}
                     className="min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm"
                     required={index === 0}
-                    onChange={(event) => {
-                      const typeId = event.target.value;
-                      const defaultWorkflowId = guided ? itemTypeById.get(typeId)?.default_workflow_id : undefined;
-                      const compatible = (option: Option) => !option.item_type_id || !typeId || option.item_type_id === typeId;
-                      setItemTypeByRowId((current) => ({ ...current, [rowId]: typeId }));
-                      setWorkflowByRowId((current) => ({
-                        ...current,
-                        [rowId]: workflows.find((workflow) => workflow.id === defaultWorkflowId && compatible(workflow))?.id
-                          ?? workflows.find((workflow) => workflow.id === current[rowId] && compatible(workflow))?.id
-                          ?? "",
-                      }));
-                      setFitReferenceByRowId((current) => ({ ...current, [rowId]: "" }));
-                    }}
+                    onChange={(event) => chooseItemType(rowId, event.target.value)}
                   >
                     <option value="">Select type</option>
                     {itemTypes.map((itemType) => (
@@ -503,9 +572,11 @@ export function OrderItemBuilder({
                   </select>
                   {workflowDescription && <p className="text-sm text-muted-foreground">{workflowDescription}</p>}
                 </div>
+                  </>
+                )}
                 <details open={guided ? undefined : true}>
-                  {guided && <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Fit, customization and item details</summary>}
-                  <div className="space-y-4">
+                  {guided && <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md border bg-background px-3 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><Plus aria-hidden="true" className="size-4" /> Add customizations</summary>}
+                  <div className="space-y-4 py-3">
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="grid gap-2">
                         <Label htmlFor={`itemDescription_${rowId}`}>Customization</Label>
@@ -515,16 +586,18 @@ export function OrderItemBuilder({
                         <Label htmlFor={`itemNotes_${rowId}`}>Internal item notes</Label>
                         <Input id={`itemNotes_${rowId}`} name={`itemNotes_${rowId}`} />
                       </div>
-                      <div className="grid gap-2">
-                        <Label htmlFor={`itemDiscountAmount_${rowId}`}>Discount</Label>
-                        <Input id={`itemDiscountAmount_${rowId}`} name={`itemDiscountAmount_${rowId}`} type="number" min="0" step="0.01" defaultValue="0" />
-                      </div>
+                      {!guided && (
+                        <div className="grid gap-2">
+                          <Label htmlFor={`itemDiscountAmount_${rowId}`}>Discount</Label>
+                          <Input id={`itemDiscountAmount_${rowId}`} name={`itemDiscountAmount_${rowId}`} type="number" min="0" step="0.01" defaultValue="0" />
+                        </div>
+                      )}
                       <div className="grid gap-2">
                         <Label htmlFor={`itemColor_${rowId}`}>Color</Label>
                         <Input id={`itemColor_${rowId}`} name={`itemColor_${rowId}`} />
                       </div>
                       <div className="grid gap-2">
-                        <Label htmlFor={`expectedCompletionDate_${rowId}`}>Expected completion</Label>
+                        <Label htmlFor={`expectedCompletionDate_${rowId}`}>Expected completion <span className="text-muted-foreground">(optional)</span></Label>
                         <Input id={`expectedCompletionDate_${rowId}`} name={`expectedCompletionDate_${rowId}`} type="date" />
                       </div>
                       <div className="grid gap-2">
@@ -535,6 +608,7 @@ export function OrderItemBuilder({
                         </select>
                       </div>
                     </div>
+                    {guided && <GarmentReferenceImages rowId={rowId} />}
               <div className="rounded-md border bg-muted/20 p-3">
                 <div className="grid gap-3 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] md:items-start">
                   <div>
@@ -667,7 +741,7 @@ export function OrderItemBuilder({
           })}
         </div>
 
-      <Button type="button" variant="outline" onClick={addRow} className="gap-2">
+      <Button type="button" variant="outline" onClick={addRow} className={guided ? "w-full min-h-12 gap-2 border-dashed bg-muted/20 text-muted-foreground" : "gap-2"}>
         <Plus className="h-4 w-4" />
         {guided ? "Add another garment" : "Add item"}
       </Button>

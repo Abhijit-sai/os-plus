@@ -1,6 +1,6 @@
 "use server";
 
-import { randomBytes } from "crypto";
+import { randomBytes, randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
@@ -9,7 +9,8 @@ import { assertPermission } from "@/lib/permissions/roles";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/server";
 import { requireTenantContext } from "@/lib/tenant/context";
 import { createWorkflowInstanceForOrderItem } from "@/features/production/instances";
-import { calculateOrderTotals } from "@/features/orders/totals";
+import { allocateOrderDiscount, calculateOrderTotals, discountAmount as resolveDiscount, readDiscount, validDiscount } from "@/features/orders/totals";
+import { orderReferenceImages, referenceImagesError } from "@/features/orders/reference-images";
 import type { DeliveryType, GstTreatment, Json, OrderSource, PaymentStatus } from "@/types/database";
 
 export type FormActionState = {
@@ -38,6 +39,7 @@ const initialPaymentDetailsSchema = z.object({
 });
 
 class InvalidInitialPayment extends Error {}
+class InvalidOrderInput extends Error {}
 
 const createOrderSchema = z.object({
   referenceOrderId: optionalText,
@@ -53,6 +55,8 @@ const createOrderSchema = z.object({
   initialPaymentAmount: z.coerce.number().finite().min(0).multipleOf(0.01),
   items: z.array(
     z.object({
+      rowId: z.string().min(1).max(100),
+      catalogueId: z.string().regex(/^gid:\/\/shopify\/ProductVariant\/[1-9][0-9]{0,31}$/).nullable(),
       itemTypeId: z.string().uuid(),
       customerMeasurementId: z.string().uuid().nullable(),
       standardSizeId: z.string().uuid().nullable(),
@@ -192,7 +196,7 @@ async function getAuthorizedOrderContext() {
   return context;
 }
 
-function parseItems(formData: FormData) {
+function parseItems(formData: FormData, creation = false) {
   const items = [];
   const rowIds = formData.getAll("itemRowId").map((value) => String(value));
   const itemIndexes = rowIds.length ? rowIds : Array.from({ length: 5 }).map((_, index) => String(index + 1));
@@ -201,8 +205,9 @@ function parseItems(formData: FormData) {
     const name = String(formData.get(`itemName_${index}`) ?? "").trim();
     const itemTypeId = String(formData.get(`itemTypeId_${index}`) ?? "").trim();
     const workflowId = String(formData.get(`workflowId_${index}`) ?? "").trim();
+    const catalogueId = creation ? String(formData.get(`catalogueVariant_${index}`) || "") || null : null;
 
-    if (!name && !itemTypeId && !workflowId) {
+    if (!name && !itemTypeId && !workflowId && !catalogueId && (!creation || !orderReferenceImages(formData, index).length)) {
       continue;
     }
 
@@ -210,16 +215,24 @@ function parseItems(formData: FormData) {
     const customerMeasurementId = fitReference.startsWith("customer:") ? fitReference.replace("customer:", "") : null;
     const standardSizeId = fitReference.startsWith("standard:") ? fitReference.replace("standard:", "") : null;
 
+    const quantity = Number(formData.get(`itemQuantity_${index}`) || 1);
+    const unitPrice = Number(formData.get(`itemUnitPrice_${index}`) || 0);
+    const discount = readDiscount(formData, "itemDiscount", "_" + index);
+    const subtotal = quantity * unitPrice;
+    if (creation && Number.isFinite(subtotal) && subtotal >= 0 && !validDiscount(subtotal, discount.value, discount.mode))
+      throw new InvalidOrderInput("An item discount cannot exceed that item's subtotal.");
     items.push({
+      rowId: index,
+      catalogueId,
       itemTypeId,
       customerMeasurementId,
       standardSizeId,
       name,
       description: String(formData.get(`itemDescription_${index}`) ?? "").trim() || null,
       color: String(formData.get(`itemColor_${index}`) ?? "").trim() || null,
-      quantity: Number(formData.get(`itemQuantity_${index}`) || 1),
-      unitPrice: Number(formData.get(`itemUnitPrice_${index}`) || 0),
-      discountAmount: Number(formData.get(`itemDiscountAmount_${index}`) || 0),
+      quantity,
+      unitPrice,
+      discountAmount: resolveDiscount(subtotal, discount.value, discount.mode),
       workflowId,
       expectedCompletionDate: String(formData.get(`expectedCompletionDate_${index}`) ?? "").trim() || null,
       deliveryTypeOverride: String(formData.get(`deliveryTypeOverride_${index}`) ?? "").trim() || null,
@@ -294,8 +307,13 @@ export async function createOrderAction(formData: FormData) {
     orderGstRate: formData.get("orderGstRate") || 0,
     notes: formData.get("notes") ?? "",
     initialPaymentAmount: formData.get("initialPaymentAmount") || 0,
-    items: parseItems(formData)
+    items: parseItems(formData, true)
   });
+  if (new Set(parsed.items.map((item) => item.rowId)).size !== parsed.items.length)
+    throw new InvalidOrderInput("Remove the duplicate garment row and try again.");
+  const imagesByRow = new Map(parsed.items.map((item) => [item.rowId, orderReferenceImages(formData, item.rowId)]));
+  const uploadValidation = referenceImagesError([...imagesByRow.values()].flat());
+  if (uploadValidation) throw new InvalidOrderInput(uploadValidation);
   const payment = parsed.initialPaymentAmount > 0
     ? initialPaymentDetailsSchema.parse({
         initialPaymentModeId: formData.get("initialPaymentModeId") ?? "",
@@ -304,8 +322,16 @@ export async function createOrderAction(formData: FormData) {
         initialPaymentNotes: formData.get("initialPaymentNotes") ?? ""
       })
     : null;
+  const lineBalances = parsed.items.map((item) => item.quantity * item.unitPrice - item.discountAmount);
+  const merchandiseTotal = lineBalances.reduce((sum, amount) => sum + amount, 0);
+  const orderDiscountInput = readDiscount(formData, "orderDiscount");
+  if (!validDiscount(merchandiseTotal, orderDiscountInput.value, orderDiscountInput.mode))
+    throw new InvalidOrderInput("The order discount cannot exceed the subtotal after item discounts.");
+  const orderDiscount = resolveDiscount(merchandiseTotal, orderDiscountInput.value, orderDiscountInput.mode);
+  const discountShares = allocateOrderDiscount(lineBalances, orderDiscount);
   const { subtotal, discountAmount, gstAmount, taxableAmount, totalAmount, amountPaid } = calculateOrderTotals({
     items: parsed.items,
+    orderDiscount,
     gstRate: parsed.orderGstRate,
     gstTreatment: parsed.orderGstTreatment,
     payment: parsed.initialPaymentAmount,
@@ -315,6 +341,21 @@ export async function createOrderAction(formData: FormData) {
   }
 
   const supabase = createSupabaseServiceRoleClient();
+  const catalogueIds = [...new Set(parsed.items.flatMap((item) => item.catalogueId ? [item.catalogueId] : []))];
+  if (catalogueIds.length > 50) throw new InvalidOrderInput("Use up to 50 distinct Shopify variants per order.");
+  const catalogue = catalogueIds.length ? await (async () => {
+    const readiness = await supabase.from("order_items").select("catalogue_snapshot")
+      .eq("tenant_id", context.tenant.id).limit(1);
+    if (readiness.error) throw new InvalidOrderInput("The Shopify SKU link is unavailable. Try again or choose a custom garment.");
+    const { verifyOrderCatalogueSelection } = await import("./shopify-catalogue");
+    try {
+      const verified = await verifyOrderCatalogueSelection(context, catalogueIds);
+      if (catalogueIds.some((id) => !verified.has(id))) throw new Error("Variant unavailable");
+      return verified;
+    } catch {
+      throw new InvalidOrderInput("A selected Shopify variant could not be verified. Choose it again or use a custom garment.");
+    }
+  })() : new Map<string, never>();
   const itemTypeIds = Array.from(new Set(parsed.items.map((item) => item.itemTypeId)));
   const workflowIds = Array.from(new Set(parsed.items.map((item) => item.workflowId)));
   const measurementIds = Array.from(
@@ -489,29 +530,39 @@ export async function createOrderAction(formData: FormData) {
     throw new Error(`Unable to create order: ${orderError.message}`);
   }
 
+  const uploadsById = new Map<string, File[]>();
   const { data: orderItems, error: itemsError } = await supabase
     .from("order_items")
     .insert(
-      parsed.items.map((item) => ({
-        tenant_id: context.tenant.id,
-        order_id: order.id,
-        item_type_id: item.itemTypeId,
-        customer_measurement_id: item.customerMeasurementId,
-        standard_size_id: item.standardSizeId,
-        name: item.name,
-        description: item.description,
-        color: item.color,
-        quantity: item.quantity,
-        unit_price: item.unitPrice,
-        discount_amount: item.discountAmount,
-        final_price: Math.max(item.quantity * item.unitPrice - item.discountAmount, 0),
-        workflow_id: item.workflowId,
-        expected_completion_date: item.expectedCompletionDate,
-        delivery_type_override: item.deliveryTypeOverride as DeliveryType | null,
-        notes: item.notes,
-        created_by: context.membership.clerk_user_id,
-        updated_by: context.membership.clerk_user_id
-      }))
+      parsed.items.map((item, index) => {
+        const files = imagesByRow.get(item.rowId) ?? [];
+        const id = files.length ? randomUUID() : undefined;
+        if (id) uploadsById.set(id, files);
+        const snapshot = item.catalogueId ? catalogue.get(item.catalogueId) : undefined;
+        const effectiveDiscount = Math.round((item.discountAmount + discountShares[index]) * 100) / 100;
+        return {
+          ...(id ? { id } : {}),
+          ...(snapshot ? { catalogue_snapshot: snapshot } : {}),
+          tenant_id: context.tenant.id,
+          order_id: order.id,
+          item_type_id: item.itemTypeId,
+          customer_measurement_id: item.customerMeasurementId,
+          standard_size_id: item.standardSizeId,
+          name: item.name,
+          description: item.description,
+          color: item.color,
+          quantity: item.quantity,
+          unit_price: item.unitPrice,
+          discount_amount: effectiveDiscount,
+          final_price: Math.round(Math.max(item.quantity * item.unitPrice - effectiveDiscount, 0) * 100) / 100,
+          workflow_id: item.workflowId,
+          expected_completion_date: item.expectedCompletionDate,
+          delivery_type_override: item.deliveryTypeOverride as DeliveryType | null,
+          notes: item.notes,
+          created_by: context.membership.clerk_user_id,
+          updated_by: context.membership.clerk_user_id
+        };
+      }), { defaultToNull: false }
     )
     .select("*");
 
@@ -540,8 +591,25 @@ export async function createOrderAction(formData: FormData) {
     }
   }
 
+  let uploadFailed = false;
+  if (uploadsById.size) {
+    const { createAttachmentAction } = await import("@/features/attachments/actions");
+    for (const [itemId, files] of uploadsById) {
+      for (const file of files) {
+        const upload = new FormData();
+        upload.set("entityType", "order_item");
+        upload.set("entityId", itemId);
+        upload.set("file", file);
+        try {
+          await createAttachmentAction(upload);
+        } catch {
+          uploadFailed = true;
+        }
+      }
+    }
+  }
   await revalidateOrderSurfaces(order.id);
-  redirect(`/orders/${order.id}`);
+  redirect(`/orders/${order.id}${uploadFailed ? "?referenceUpload=partial" : ""}`);
 }
 
 /** Recoverable validation stays inline; ambiguous persistence must be reconciled before another create. */
@@ -570,7 +638,7 @@ export async function createOrderFormAction(
       const item = issue?.path[0] === "items" && typeof issue.path[1] === "number" ? ` for item ${issue.path[1] + 1}` : "";
       return { ok: false, message: `Review the ${field}${item} and try again.`, reviewOrders: false };
     }
-    if (error instanceof InvalidInitialPayment) {
+    if (error instanceof InvalidInitialPayment || error instanceof InvalidOrderInput) {
       return { ok: false, message: error.message, reviewOrders: false };
     }
     if (error instanceof Error && error.message === "Permission denied: orders:manage") {

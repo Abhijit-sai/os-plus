@@ -5,7 +5,7 @@ import { z } from "zod";
 import { canonicalShopDomain, SHOPIFY_API_VERSION } from "./config.ts";
 import { ShopifyIntegrationError } from "./errors.ts";
 import { readBoundedBody } from "./bounded-body.ts";
-import { getShopifyApplicationConfig } from "./application-config.ts";
+import { getShopifyApplicationConfig, getShopifyManagerConfig } from "./application-config.ts";
 import { getShopifyOAuthConfig, SHOPIFY_OAUTH_SCOPES } from "./oauth.ts";
 import {
   getShopifyProbeConfig,
@@ -113,6 +113,14 @@ export async function readShopifyApplicationGraphQL<T>(input:ShopifyGraphQLReque
   const config=getShopifyApplicationConfig(actor,env);
   if(input.shopDomain!==config.shopDomain||input.connectionEnvironment!=="production")throw new ShopifyIntegrationError("ACCESS_DENIED");
   return executeShopifyGraphQL(input,transport);
+}
+
+export async function readShopifyCatalogueGraphQL<T>(input: ShopifyGraphQLRequest<T>, actor: ShopifyProbeActor,
+  env: NodeJS.ProcessEnv, transport: typeof fetch = fetch) {
+  const config = getShopifyManagerConfig(actor, env, "read");
+  if (input.shopDomain !== config.shopDomain || input.connectionEnvironment !== config.environment)
+    throw new ShopifyIntegrationError("ACCESS_DENIED");
+  return executeShopifyGraphQL(input, transport);
 }
 
 

@@ -4,6 +4,9 @@ import { OrderGstFields } from "@/components/orders/order-gst-fields";
 import { OrderItemBuilder } from "@/components/orders/order-item-builder";
 import { createOrderFormAction } from "@/features/orders/actions";
 import { getNewOrderPageData } from "@/features/orders/queries";
+import { searchOrderCatalogueAction } from "@/features/orders/catalogue-actions";
+import { orderCatalogueSearchEnabled } from "@/features/orders/shopify-catalogue";
+import { indiaBusinessDate } from "@/features/orders/delivery-date";
 
 export default async function NewOrderPage({
   searchParams,
@@ -16,7 +19,7 @@ export default async function NewOrderPage({
 
   return (
     <CreateOrderForm
-      today={new Date().toISOString().slice(0, 10)}
+      today={indiaBusinessDate()}
       submitAction={createOrderFormAction}
       paymentModes={paymentModes.map(({ id, name }) => ({ id, name }))}
       customerPicker={
@@ -28,6 +31,7 @@ export default async function NewOrderPage({
       itemBuilder={
         <OrderItemBuilder
           guided
+          catalogueSearch={orderCatalogueSearchEnabled(context.tenant.id) ? searchOrderCatalogueAction : undefined}
           itemTypes={itemTypes.map(({ id, name, default_workflow_id }) => ({ id, name, default_workflow_id }))}
           workflows={workflows.map(({ id, name, description, item_type_id }) => ({ id, name, description, item_type_id }))}
           measurements={customerMeasurements}

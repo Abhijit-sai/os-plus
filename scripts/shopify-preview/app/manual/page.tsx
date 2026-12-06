@@ -5,7 +5,16 @@ import { CreateOrderForm } from "@/components/orders/create-order-form";
 import { CustomerPicker } from "@/components/orders/customer-picker";
 import { OrderGstFields } from "@/components/orders/order-gst-fields";
 import { OrderItemBuilder } from "@/components/orders/order-item-builder";
+import type { CatalogueSearch } from "@/features/orders/catalogue-contract";
 import { fictionalId as id } from "../../mock-actions";
+
+const searchCatalogue: CatalogueSearch = async (query) => {
+  if (query === "offline") return { status: "unavailable" };
+  return { status: "ok", variants: /^pt-shirt|^studio/i.test(query) ? [{
+    id: "gid://shopify/ProductVariant/1212", shop: "fictional.myshopify.com", name: "Studio Shirt",
+    variant: "Ivory / M", sku: "PT-SHIRT-M", price: 750, currency: "INR", image: "https://cdn.shopify.com/s/files/1/fictional.png",
+  }] : [] };
+};
 
 export default function ManualPreview() {
   const [receipt, setReceipt] = useState("");
@@ -24,7 +33,7 @@ export default function ManualPreview() {
   return <>
     <CreateOrderForm today={date}
       customerPicker={<CustomerPicker customers={customers} />}
-      itemBuilder={<OrderItemBuilder guided itemTypes={itemTypes} workflows={workflows}
+      itemBuilder={<OrderItemBuilder guided catalogueSearch={searchCatalogue} itemTypes={itemTypes} workflows={workflows}
         measurements={[{ id: id(40), customer_id: id(5), item_type_id: id(6), reference_name: "Trouser fit", is_default: true,
           updated_at: date, measurement_data_json: { inseam: "38" }, notes: null }]}
         standardSizes={[]} measurementFields={[]} />}
@@ -34,7 +43,8 @@ export default function ManualPreview() {
         await new Promise((resolve) => setTimeout(resolve, 700));
         if (data.get("referenceOrderId") === "RETRY") return { ok: false, message: "Fictional server validation error", reviewOrders: false };
         if (data.get("referenceOrderId") === "UNCERTAIN") return { ok: false, message: "Could not confirm the fictional order", reviewOrders: true };
-        setReceipt(JSON.stringify([...data.entries()]));
+        setReceipt(JSON.stringify([...data.entries()].map(([key, value]) =>
+          [key, typeof value === "string" ? value : `${value.name}:${value.type}:${value.size}`])));
         return { ok: true, message: null, reviewOrders: false };
       }} />
     {receipt && <output data-testid="manual-receipt" className="sr-only">{receipt}</output>}

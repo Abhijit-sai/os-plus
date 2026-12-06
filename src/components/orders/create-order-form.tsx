@@ -1,11 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { Check } from "lucide-react";
+import { Check, Ellipsis, MessageCircle, Package, ShoppingBag, Store, Truck } from "lucide-react";
 import { useActionState, useEffect, useId, useRef, useState, startTransition, type ReactNode } from "react";
 
 import type { CreateOrderFormState } from "@/features/orders/actions";
-import { calculateOrderTotals } from "@/features/orders/totals";
+import { calculateOrderTotals, discountAmount, readDiscount, validDiscount } from "@/features/orders/totals";
+import { orderReferenceImages, referenceImagesError } from "@/features/orders/reference-images";
+import { ChoiceChips, DiscountFields, OptionalOrderField } from "./order-form-controls";
+import { CatalogueThumbnail } from "./garment-catalogue-picker";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,15 +23,15 @@ const steps = [
 ] as const;
 
 const sources = [
-  { value: "walk_in", label: "Walk-in" },
-  { value: "shopify_manual", label: "Shopify manual" },
-  { value: "whatsapp", label: "WhatsApp" },
-  { value: "other", label: "Other" },
+  { value: "walk_in", label: "Walk-in", icon: Store },
+  { value: "shopify_manual", label: "Shopify manual", icon: ShoppingBag },
+  { value: "whatsapp", label: "WhatsApp", icon: MessageCircle },
+  { value: "other", label: "Other", icon: Ellipsis },
 ];
 const deliveryOptions = [
-  { value: "store_pickup", label: "Store pickup" },
-  { value: "self_delivery", label: "Self delivery" },
-  { value: "courier", label: "Courier" },
+  { value: "store_pickup", label: "Store pickup", icon: Store },
+  { value: "self_delivery", label: "Self delivery", icon: Truck },
+  { value: "courier", label: "Courier", icon: Package },
 ];
 const selectClass = "min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm";
 const initialState: CreateOrderFormState = { ok: false, message: null, reviewOrders: false };
@@ -39,26 +42,40 @@ type FormControl = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
 function selectedLabel(form: HTMLFormElement, name: string) {
   const select = form.elements.namedItem(name);
-  return select instanceof HTMLSelectElement && select.value ? select.selectedOptions[0]?.label : undefined;
+  if (select instanceof HTMLSelectElement) return select.value ? select.selectedOptions[0]?.label : undefined;
+  const inputs = select instanceof RadioNodeList ? Array.from(select) : [select];
+  return inputs.find((entry): entry is HTMLInputElement => entry instanceof HTMLInputElement && entry.checked)?.dataset.choiceLabel;
 }
 
 function readSummary(form: HTMLFormElement, data = new FormData(form)) {
   const value = (key: string) => String(data.get(key) ?? "").trim();
   const customer = form.querySelector<HTMLInputElement>("#customerSearch");
-  const items = data.getAll("itemRowId").map((row) => ({
+  const items = data.getAll("itemRowId").map((entry) => {
+    const row = String(entry);
+    const quantity = Number(value("itemQuantity_" + row) || 1);
+    const unitPrice = Number(value("itemUnitPrice_" + row));
+    const discount = readDiscount(data, "itemDiscount", "_" + row);
+    const variant = form.elements.namedItem("catalogueVariant_" + row);
+    const catalogue = variant instanceof HTMLInputElement && variant.value ? variant.dataset : undefined;
+    return {
     name: value("itemName_" + row),
     garmentType: selectedLabel(form, "itemTypeId_" + row),
     workflow: selectedLabel(form, "workflowId_" + row),
-    quantity: Number(value("itemQuantity_" + row) || 1),
-    unitPrice: Number(value("itemUnitPrice_" + row)),
-    discountAmount: Number(value("itemDiscountAmount_" + row)),
+    quantity,
+    unitPrice,
+    discountAmount: discountAmount(quantity * unitPrice, discount.value, discount.mode),
+    catalogue,
+    images: orderReferenceImages(data, row).length,
     fit: selectedLabel(form, "fitReference_" + row),
     customization: value("itemDescription_" + row),
     color: value("itemColor_" + row),
     completion: value("expectedCompletionDate_" + row),
     delivery: selectedLabel(form, "deliveryTypeOverride_" + row),
     notes: value("itemNotes_" + row),
-  })).filter((item) => item.name || item.garmentType || item.workflow);
+    };
+  }).filter((item) => item.name || item.garmentType || item.workflow);
+  const subtotalAfterItems = items.reduce((total, item) => total + item.quantity * item.unitPrice - item.discountAmount, 0);
+  const orderDiscount = readDiscount(data, "orderDiscount");
 
   const payment = Number(value("initialPaymentAmount"));
   return {
@@ -74,6 +91,7 @@ function readSummary(form: HTMLFormElement, data = new FormData(form)) {
     notes: value("notes"),
     totals: calculateOrderTotals({
       items,
+      orderDiscount: discountAmount(subtotalAfterItems, orderDiscount.value, orderDiscount.mode),
       gstRate: Number(value("orderGstRate")),
       gstTreatment: (value("orderGstTreatment") || "not_applicable") as GstTreatment,
       payment,
@@ -85,10 +103,14 @@ function revealControl(control: FormControl) {
   let parent = control.parentElement;
   while (parent) {
     if (parent instanceof HTMLDetailsElement) parent.open = true;
+    if (parent.hasAttribute("data-optional-order-field") && parent.hidden && parent.previousElementSibling instanceof HTMLButtonElement)
+      parent.previousElementSibling.click();
     parent = parent.parentElement;
   }
-  control.scrollIntoView({ block: "center" });
-  control.focus({ preventScroll: true });
+  requestAnimationFrame(() => {
+    control.scrollIntoView({ block: "center" });
+    control.focus({ preventScroll: true });
+  });
 }
 
 function ReviewSection({ title, onEdit, children }: { title: string; onEdit: () => void; children: ReactNode }) {
@@ -187,7 +209,10 @@ export function CreateOrderForm({
 
   function validate(form: HTMLFormElement, through: number) {
     const data = new FormData(form);
-    const control = (name: string) => form.elements.namedItem(name) as FormControl | null;
+    const control = (name: string) => {
+      const field = form.elements.namedItem(name);
+      return (field instanceof RadioNodeList ? field[0] : field) as FormControl | null;
+    };
     function fail(section: number, field: FormControl | null, message: string) {
       setValidationError(message);
       if (section === step && field) revealControl(field);
@@ -208,23 +233,32 @@ export function CreateOrderForm({
         return fail(section, invalid, label ? label + ": " + invalid.validationMessage : invalid.validationMessage);
       }
       if (section !== 1) continue;
-      for (const row of data.getAll("itemRowId")) {
+      const rows = data.getAll("itemRowId").map(String);
+      const imagesError = referenceImagesError(rows.flatMap((row) => orderReferenceImages(data, row)));
+      if (imagesError) return fail(1, null, imagesError);
+      for (const row of rows) {
         const name = control("itemName_" + row);
         const type = control("itemTypeId_" + row);
         const workflow = control("workflowId_" + row);
-        const hasDetails = ["itemDescription", "itemNotes", "itemColor", "expectedCompletionDate", "deliveryTypeOverride"]
+        const discount = readDiscount(data, "itemDiscount", "_" + row);
+        const hasDetails = orderReferenceImages(data, row).length > 0 || ["itemDescription", "itemNotes", "itemColor", "expectedCompletionDate", "deliveryTypeOverride"]
           .some((field) => control(field + "_" + row)?.value.trim())
           || Number(control("itemQuantity_" + row)?.value || 1) !== 1
           || Number(control("itemUnitPrice_" + row)?.value || 0) !== 0
-          || Number(control("itemDiscountAmount_" + row)?.value || 0) !== 0;
-        if (!name?.value.trim() && !type?.value && !workflow?.value && !hasDetails && row !== data.get("itemRowId")) continue;
+          || discount.value !== 0;
+        if (!name?.value.trim() && !data.get("itemTypeId_" + row) && !data.get("workflowId_" + row) && !hasDetails && row !== data.get("itemRowId")) continue;
         if (!name?.value.trim()) return fail(1, name, "Enter a garment name.");
-        if (!type?.value) return fail(1, type, "Choose a garment type.");
-        if (!workflow?.value) return fail(1, workflow, "Choose a workflow for " + name.value + ".");
+        if (!data.get("itemTypeId_" + row)) return fail(1, type, "Choose a garment type.");
+        if (!data.get("workflowId_" + row)) return fail(1, workflow, "Choose a workflow for " + name.value + ".");
+        if (!validDiscount(Number(data.get("itemQuantity_" + row) || 1) * Number(data.get("itemUnitPrice_" + row)), discount.value, discount.mode))
+          return fail(1, control("itemDiscountValue_" + row), "Item discount cannot exceed the line subtotal.");
       }
     }
     if (through === 3) {
       const current = readSummary(form, data);
+      const discount = readDiscount(data, "orderDiscount");
+      if (!validDiscount(current.totals.subtotal - current.totals.itemDiscount, discount.value, discount.mode))
+        return fail(3, control("orderDiscountValue"), "Order discount cannot exceed the subtotal after item discounts.");
       if (current.payment > current.totals.totalAmount) {
         return fail(3, control("initialPaymentAmount"), "The payment cannot exceed the order total.");
       }
@@ -295,51 +329,38 @@ export function CreateOrderForm({
             {validationError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{validationError}</p>}
             <section hidden={step !== 0} data-order-step="0" className="space-y-5">
               {customerPicker}
+              <ChoiceChips name="source" label="Order source" options={sources} defaultValue="walk_in" />
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-2">
-                  <Label htmlFor="source">Source</Label>
-                  <select id="source" name="source" defaultValue="walk_in" className={selectClass}>
-                    {sources.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                </div>
                 <div className="grid gap-2">
                   <Label htmlFor="referenceOrderId">Reference ID <span className="text-muted-foreground">(optional)</span></Label>
                   <Input id="referenceOrderId" name="referenceOrderId" />
                 </div>
-              </div>
-              <details className="border-y">
-                <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Order date and notes</summary>
-                <div className="grid gap-4 pb-4 sm:grid-cols-2">
-                  <div className="grid gap-2">
-                    <Label htmlFor="orderDate">Order date</Label>
-                    <Input id="orderDate" name="orderDate" type="date" defaultValue={today} required />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label htmlFor="notes">Internal order notes</Label>
-                    <Input id="notes" name="notes" />
-                  </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="orderDate">Order date</Label>
+                  <Input id="orderDate" name="orderDate" type="date" defaultValue={today} required
+                    onClick={(event) => { event.currentTarget.showPicker?.(); }} />
                 </div>
-              </details>
+              </div>
+              <OptionalOrderField label={summary?.notes ? "Edit note" : "Add note"} activeLabel="Hide note">
+                <Label htmlFor="notes">Internal order notes</Label>
+                <textarea id="notes" name="notes" rows={3} className="mt-2 block min-h-20 w-full rounded-md border bg-background px-3 py-2 text-sm" />
+              </OptionalOrderField>
             </section>
 
             <section hidden={step !== 1} data-order-step="1">{itemBuilder}</section>
 
             <section hidden={step !== 2} data-order-step="2" className="space-y-4">
+              <ChoiceChips name="deliveryType" label="Delivery method" options={deliveryOptions} value={deliveryType} onChange={setDeliveryType} />
+              <p className="text-xs text-muted-foreground">Applies to every garment with no delivery override.</p>
               <div className="grid gap-4 sm:grid-cols-2">
-                <div className="grid gap-2">
-                  <Label htmlFor="deliveryType">Delivery method</Label>
-                  <select id="deliveryType" name="deliveryType" value={deliveryType} onChange={(event) => setDeliveryType(event.target.value)} className={selectClass}>
-                    {deliveryOptions.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                </div>
                 <div className="grid gap-2">
                   <Label htmlFor="promisedDeliveryDate">Promised date <span className="text-muted-foreground">(optional)</span></Label>
                   <Input id="promisedDeliveryDate" name="promisedDeliveryDate" type="date" />
                 </div>
               </div>
-              <div hidden={deliveryType === "store_pickup"} className="space-y-2">
+              <div hidden={deliveryType === "store_pickup" && !summary?.items.some((item) => item.delivery && item.delivery !== "Store pickup")} className="space-y-2">
                 <Label htmlFor="deliveryAddress">Delivery address <span className="text-muted-foreground">(optional)</span></Label>
-                <Input id="deliveryAddress" name="deliveryAddress" disabled={deliveryType === "store_pickup"} />
+                <Input id="deliveryAddress" name="deliveryAddress" disabled={deliveryType === "store_pickup" && !summary?.items.some((item) => item.delivery && item.delivery !== "Store pickup")} />
               </div>
             </section>
 
@@ -352,16 +373,21 @@ export function CreateOrderForm({
                 </ReviewSection>
                 <ReviewSection title="Garments" onEdit={() => goTo(1, true)}>
                   {summary?.items.map((item, index) => (
-                    <div key={index}>
+                    <div key={index} className="flex gap-3">
+                      {item.catalogue?.image && <CatalogueThumbnail image={item.catalogue.image} name="" />}
+                      <div className="min-w-0">
                       <p className="font-medium">{item.name} × {item.quantity} <span className="text-muted-foreground">· {money.format(item.unitPrice)} each</span></p>
                       <p className="text-muted-foreground">{[item.garmentType, item.workflow, item.fit, item.color].filter(Boolean).join(" · ")}</p>
+                      {item.catalogue && <p className="text-xs text-muted-foreground">{[item.catalogue.variant, item.catalogue.sku && "SKU " + item.catalogue.sku].filter(Boolean).join(" · ")}</p>}
                       {item.customization && <p>{item.customization}</p>}
+                      {item.images > 0 && <p className="text-xs text-muted-foreground">{item.images} reference {item.images === 1 ? "image" : "images"}</p>}
                       {item.notes && <p className="text-muted-foreground">{item.notes}</p>}
                       {(item.completion || item.delivery || item.discountAmount > 0) && <p className="text-muted-foreground">{[
                         item.completion && "Expected " + date.format(new Date(item.completion)),
-                        item.delivery,
+                        item.delivery && "Delivery override: " + item.delivery,
                         item.discountAmount > 0 && money.format(item.discountAmount) + " discount",
                       ].filter(Boolean).join(" · ")}</p>}
+                      </div>
                     </div>
                   ))}
                 </ReviewSection>
@@ -452,8 +478,9 @@ export function CreateOrderForm({
             {summary && (step === 3 || summary.items.length > 0) && (
               <dl className="space-y-2 text-sm tabular-nums">
                 <div className="flex justify-between gap-2"><dt>Subtotal</dt><dd>{money.format(summary.totals.subtotal)}</dd></div>
+                {summary.totals.itemDiscount > 0 && <div className="flex justify-between gap-2"><dt>Item discounts</dt><dd>−{money.format(summary.totals.itemDiscount)}</dd></div>}
                 {step === 3 && <>
-                  {summary.totals.discountAmount > 0 && <div className="flex justify-between gap-2"><dt>Discounts</dt><dd>−{money.format(summary.totals.discountAmount)}</dd></div>}
+                  {summary.totals.orderDiscount > 0 && <div className="flex justify-between gap-2"><dt>Order discount</dt><dd>−{money.format(summary.totals.orderDiscount)}</dd></div>}
                   <div className="flex justify-between gap-2"><dt>GST</dt><dd>{money.format(summary.totals.gstAmount)}</dd></div>
                   <div className="flex justify-between gap-2 border-t pt-2 font-semibold"><dt>Total</dt><dd>{money.format(summary.totals.totalAmount)}</dd></div>
                   <div className="flex justify-between gap-2"><dt>{summary.payment > 0 ? "Payment to record" : "Paid"}</dt><dd className="shrink-0">{money.format(summary.totals.amountPaid)}</dd></div>
@@ -461,7 +488,12 @@ export function CreateOrderForm({
                 </>}
               </dl>
             )}
-            <div hidden={step !== 3} data-order-step="3">{gstFields}</div>
+            <div hidden={step !== 3} data-order-step="3" className="space-y-3">
+              <OptionalOrderField label="Add order discount" activeLabel="Hide order discount">
+                <DiscountFields name="orderDiscount" label="Order discount" />
+              </OptionalOrderField>
+              {gstFields}
+            </div>
           </aside>
         </div>
 

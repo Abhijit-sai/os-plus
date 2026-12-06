@@ -7,7 +7,7 @@ import * as jsx from 'react/jsx-runtime';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {z} from 'zod';
-import {randomBytes} from 'node:crypto';
+import {randomBytes,randomUUID} from 'node:crypto';
 const root=process.cwd();
 function load(path,imports){
  const code=ts.transpileModule(readFileSync(root+'/'+path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
@@ -79,21 +79,25 @@ test('main dashboard exposes delivered products and finished production awaiting
  assert.doesNotMatch(renderToStaticMarkup(await Page({searchParams:Promise.resolve({})})),/Fixture leaderboard/);
 });
 const ids={tenant:'10000000-0000-4000-8000-000000000001',customer:'10000000-0000-4000-8000-000000000002',type:'10000000-0000-4000-8000-000000000003',workflow:'10000000-0000-4000-8000-000000000004',order:'10000000-0000-4000-8000-000000000005',upi:'10000000-0000-4000-8000-000000000006',foreignMode:'10000000-0000-4000-8000-000000000007'};
-function orderHarness(role='manager',failTable=null){
- const writes=[],reads=[],workflowItems=[],cachePaths=[];
+function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=false, failUpload=false}={}){
+ const writes=[],reads=[],workflowItems=[],cachePaths=[],uploads=[];
  class Query{
   constructor(table){this.table=table;this.operation='read';}
-  select(){return this;}eq(field,value){if(field==='id')this.id=value;return this;}in(){return this;}is(){return this;}
-  insert(value){this.operation='insert';this.value=value;return this;}
+  select(columns){this.columns=columns;return this;}eq(field,value){if(field==='id')this.id=value;return this;}in(){return this;}is(){return this;}limit(){return this;}
+  insert(value,options){this.operation='insert';this.value=value;this.options=options;return this;}
   result(single=false){
    if(this.operation==='insert'){
     writes.push({table:this.table,value:JSON.parse(JSON.stringify(this.value))});
     if(this.table===failTable)return {data:null,error:{message:'PRIVATE_DATABASE_DETAIL_FIXTURE'}};
     if(this.table==='orders')return {data:{id:ids.order},error:null};
-    if(this.table==='order_items')return {data:this.value.map((row,index)=>({...row,id:`20000000-0000-4000-8000-${String(index+1).padStart(12,'0')}`})),error:null};
+    if(this.table==='order_items'){
+     if(this.value.some(row=>row.id)&&this.value.some(row=>!row.id))assert.equal(this.options?.defaultToNull,false);
+     return {data:this.value.map((row,index)=>({...row,id:row.id??`20000000-0000-4000-8000-${String(index+1).padStart(12,'0')}`})),error:null};
+    }
     return {data:null,error:null};
    }
    reads.push(this.table);
+   if(this.columns==='catalogue_snapshot'&&missingColumn)return {data:null,error:{message:'column unavailable'}};
    if(this.table==='payment_modes')return {data:this.id===ids.upi?{id:ids.upi}:null,error:null};
    const id={customers:ids.customer,item_types:ids.type,workflows:ids.workflow}[this.table];
    return {data:single?{id}:[{id}],error:null};
@@ -103,15 +107,21 @@ function orderHarness(role='manager',failTable=null){
  }
  const permissions=load('src/lib/permissions/roles.ts',{});
  const actions=load('src/features/orders/actions.ts',{
-  crypto:{randomBytes},'next/cache':{revalidatePath:path=>cachePaths.push(path)},
+  crypto:{randomBytes,randomUUID},'next/cache':{revalidatePath:path=>cachePaths.push(path)},
   'next/navigation':{redirect(path){const e=Error('redirect');e.digest='NEXT_REDIRECT';e.path=path;throw e;},unstable_rethrow(e){if(e?.digest==='NEXT_REDIRECT')throw e;}},
   zod:{z},'@/lib/permissions/roles':permissions,
   '@/lib/supabase/server':{createSupabaseServiceRoleClient:()=>({from:table=>new Query(table)})},
   '@/lib/tenant/context':{requireTenantContext:async()=>({tenant:{id:ids.tenant},membership:{role,clerk_user_id:'fixture-operator'}})},
   '@/features/production/instances':{createWorkflowInstanceForOrderItem:async(item)=>{workflowItems.push(item.id);return 'fixture-instance';}},
   '@/features/orders/totals':load('src/features/orders/totals.ts',{}),
+  '@/features/orders/reference-images':load('src/features/orders/reference-images.ts',{}),
+  './shopify-catalogue':{verifyOrderCatalogueSelection:async(_context,variantIds)=>new Map(variantIds.filter(id=>id===catalogue?.id).map(id=>[id,catalogue]))},
+  '@/features/attachments/actions':{createAttachmentAction:async(data)=>{
+   uploads.push([data.get('entityType'),data.get('entityId'),data.get('file').name]);
+   if(failUpload)throw Error('Fictional storage failure');
+  }},
  });
- return {actions,writes,reads,workflowItems,cachePaths};
+ return {actions,writes,reads,workflowItems,cachePaths,uploads};
 }
 function orderForm(){
  const f=new FormData();
@@ -142,6 +152,51 @@ test('new-order form preserves successful redirects and denies Finance without w
 });
 const emptyOrderState = { ok: false, message: null, reviewOrders: false };
 const paymentFields = ['initialPaymentAmount', 'initialPaymentModeId', 'initialPaymentDate', 'initialPaymentReference', 'initialPaymentNotes'];
+
+test('manual creation saves a verified variant, keeps price editable, allocates discounts and attaches only to the intended item',async()=>{
+ const variant={id:'gid://shopify/ProductVariant/123',shop:'fixture.myshopify.com',sku:'FIXTURE-XL',name:'Fixture shirt',variant:'XL',image:null,price:500,currency:'INR'};
+ const h=orderHarness('manager',null,{catalogue:variant});
+ const form=formWithoutPayment();
+ form.set('catalogueVariant_row_1',variant.id);
+ form.set('itemDiscountMode_row_1','percent');
+ form.set('itemDiscountValue_row_1','10');
+ form.set('orderDiscountValue','50.01');
+ form.set('itemImages_row_1',new Blob(['image bytes'],{type:'image/png'}),'fixture.png');
+ const parent=await createFromForm(h,form);
+ const [linked,custom]=h.writes.find(w=>w.table==='order_items').value;
+ assert.deepEqual(linked.catalogue_snapshot,variant);
+ assert.equal(linked.unit_price,100);
+ assert.ok(!custom.catalogue_snapshot);
+ assert.equal(parent.discount_amount,60.01);
+ assert.equal(parent.total_amount,139.99);
+ assert.equal(Math.round((linked.final_price+custom.final_price)*100),13999);
+ assert.deepEqual(h.uploads,[['order_item',linked.id,'fixture.png']]);
+ assert.ok(h.workflowItems.includes(linked.id));
+});
+
+test('missing catalogue migration, unavailable variants and invalid uploads fail before writes',async()=>{
+ for(const scenario of ['missing-column','stale-variant','invalid-file']){
+  const h=orderHarness('manager',null,{missingColumn:scenario==='missing-column'});
+  const form=formWithoutPayment();
+  if(scenario==='invalid-file')form.set('itemImages_row_1',new Blob(['text'],{type:'text/plain'}),'fixture.txt');
+  else form.set('catalogueVariant_row_1','gid://shopify/ProductVariant/123');
+  const result=await h.actions.createOrderFormAction(emptyOrderState,form);
+  assert.equal(result.ok,false);
+  assert.equal(result.reviewOrders,false);
+  assert.match(result.message,scenario==='invalid-file'?/reference image/:/Shopify/);
+  assert.equal(h.writes.length,0);
+ }
+});
+
+test('an attachment storage failure preserves the created order and returns its recovery notice',async()=>{
+ const h=orderHarness('manager',null,{failUpload:true});
+ const form=formWithoutPayment();
+ form.set('itemImages_row_2',new Blob(['image bytes'],{type:'image/png'}),'fixture.png');
+ await assert.rejects(()=>h.actions.createOrderFormAction(emptyOrderState,form),error=>
+  error.digest==='NEXT_REDIRECT'&&error.path===`/orders/${ids.order}?referenceUpload=partial`);
+ assert.equal(h.writes.filter(write=>write.table==='orders').length,1);
+ assert.equal(h.workflowItems.length,2);
+});
 function formWithoutPayment() {
  const form = orderForm();
  for (const key of paymentFields) form.delete(key);

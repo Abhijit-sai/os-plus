@@ -1,8 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { NumberStepper } from "./order-form-controls";
 import type { GstTreatment } from "@/types/database";
 
 const taxableTreatments: GstTreatment[] = ["taxable_exclusive", "taxable_inclusive"];
@@ -16,17 +16,14 @@ export function OrderGstFields({
   defaultGstTreatment: GstTreatment;
   gstRegistered: boolean;
 }) {
-  const [enabled, setEnabled] = useState(gstRegistered && taxableTreatments.includes(defaultGstTreatment));
+  const [enabled, setEnabled] = useState(false);
   const [treatment, setTreatment] = useState(taxableTreatments.includes(defaultGstTreatment) ? defaultGstTreatment : "taxable_exclusive");
   const [rate, setRate] = useState(String(defaultGstRate));
 
   if (!gstRegistered) return null;
 
   return (
-    <details className="border-t">
-      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
-        GST settings <span className="ml-2 font-normal text-muted-foreground">{enabled ? rate + "%" : "Not applied"}</span>
-      </summary>
+    <div className="border-t pt-2">
       <div className="space-y-3 pb-4">
         <label className="flex min-h-11 items-center gap-3 text-sm">
           <input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} className="size-4" />
@@ -47,13 +44,11 @@ export function OrderGstFields({
                 <option value="taxable_inclusive">GST included in amount</option>
               </select>
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="orderGstRate">GST rate %</Label>
-              <Input id="orderGstRate" name="orderGstRate" type="number" min="0" max="100" step="0.01" required value={rate} onChange={(event) => setRate(event.target.value)} />
-            </div>
+            <NumberStepper id="orderGstRate" name="orderGstRate" label="GST rate %" buttonLabel="GST rate"
+              min={0} max={100} step="any" value={rate} onChange={setRate} />
           </div>
         )}
       </div>
-    </details>
+    </div>
   );
 }

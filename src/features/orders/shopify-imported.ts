@@ -22,7 +22,7 @@ export async function getRetainedShopifyBusinessOrder(orderId:string){
   return result.data?readShopifyCommercialDetails(result.data,{tenantId:context.tenant.id,orderId}):null;
 }
 
-export async function getImportedShopifyOrders(orderId?: string, search?: string) {
+export async function getImportedShopifyOrders(orderId?: string, search?: string): Promise<ImportedShopifyOrder[]> {
   const context = await requireTenantContext();
   // Other tenants/roles never invoke the privileged reader. DB rechecks active
   // membership as well; the browser cannot supply tenant or app authority.

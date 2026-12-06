@@ -4,6 +4,8 @@ import { ChevronDown } from "lucide-react";
 import { getOrderDetailPageData } from "@/features/orders/queries";
 import { getImportedShopifyOrders,getRetainedShopifyBusinessOrder,getShopifyDraftPreviews } from "@/features/orders/shopify-imported";
 import { ShopifyImportedOrder } from "@/components/orders/shopify-imported-order";
+import { CatalogueThumbnail } from "@/components/orders/garment-catalogue-picker";
+import { catalogueSnapshot } from "@/features/orders/catalogue-contract";
 import { ShopifyDraftSetupForm } from "@/components/orders/shopify-draft-setup-form";
 import { ShopifyDeliveryAssignment } from "@/components/orders/shopify-delivery-assignment";
 import { getShopifyManagerSetup } from "@/features/orders/shopify-setup";
@@ -99,11 +101,13 @@ function messagePurpose(triggerType: string | null) {
 }
 
 export default async function OrderDetailPage({
-  params
+  params, searchParams
 }: {
   params: Promise<{ orderId: string }>;
+  searchParams?: Promise<{ referenceUpload?: string }>;
 }) {
   const { orderId } = await params;
+  const referenceUpload = (await searchParams)?.referenceUpload;
   const [imported] = await getImportedShopifyOrders(orderId);
   if (imported) {
     const setup=imported.availability==="available"?await getShopifyManagerSetup(orderId):null;
@@ -340,8 +344,9 @@ export default async function OrderDetailPage({
             {!promisedDate && <Badge variant="warning">Promised date not set</Badge>}
           </div>
         </div>
-        {!isShopify && canManageOrders && (
-          <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline"><Link href={`/orders/${order.id}/packing-slip`}>Packing slip</Link></Button>
+          {!isShopify && canManageOrders && <>
             <AddOrderItemsDialog
               orderId={order.id}
               customerId={order.customer_id}
@@ -361,9 +366,12 @@ export default async function OrderDetailPage({
               measurements={customerMeasurements}
               standardSizes={standardSizes}
             />
-          </div>
-        )}
+          </>}
+        </div>
       </header>
+      {referenceUpload === "partial" && <p role="status" className="mt-4 rounded-md border p-3 text-sm">
+        Order created. Some reference images could not be saved. Add any missing images under Item attachments.
+      </p>}
       {isShopify && shopifySummary?.held !== false ? <div role="alert" className="mt-5 rounded-md border border-destructive/30 p-4 text-sm">
         <p className="font-medium">Production is on hold for owner review</p>
         <p className="mt-1 text-muted-foreground">Shopify source changes require an owner decision. Existing assignments and history are preserved; new starts and completions are blocked.</p>
@@ -427,11 +435,16 @@ export default async function OrderDetailPage({
                   standards: linkedStandardSizeStandards
                 });
 
+                const catalogue = catalogueSnapshot(item.catalogue_snapshot);
                 return (
                   <div key={item.id} className="min-w-0 py-3">
                     <div className="flex items-start gap-x-3 sm:gap-x-4">
+                      {catalogue?.image && <CatalogueThumbnail image={catalogue.image} name="" />}
                       <div className="min-w-0 flex-1 space-y-1">
                         <h3 className="break-words text-base font-semibold sm:text-lg">{item.name} × {item.quantity}</h3>
+                        {catalogue && <p className="break-words text-xs text-muted-foreground">
+                          {['Shopify', catalogue.variant, catalogue.sku && `SKU ${catalogue.sku}`].filter(Boolean).join(' · ')}
+                        </p>}
                         <div className="flex flex-wrap items-center gap-2 text-sm">
                           <p className="min-w-0 break-words font-medium">{internalStageLabel}</p>
                           {(currentStage || internalStageLabel.toLowerCase() !== effectiveItemStatus.replaceAll("_", " ")) && (

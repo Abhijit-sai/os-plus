@@ -43,7 +43,10 @@ export function ShopifyImportedOrder({ order, embedded=false, setup }: { order: 
 
   return <div className="min-w-0 space-y-5">
     {!embedded&&<PageHeader title={order.availability === "available" ? `Shopify order ${order.sourceNumber}` : order.number} description={order.availability === "available" ? `${order.number} · Imported from Shopify` : "Imported from Shopify"}
-      actions={<Button asChild variant="outline"><Link href="/orders">Back to orders</Link></Button>}/>}
+      actions={<>
+        <Button asChild variant="outline"><Link href={`/orders/${order.id}/packing-slip`}>Packing slip</Link></Button>
+        <Button asChild variant="outline"><Link href="/orders">Back to orders</Link></Button>
+      </>}/>}
     {order.availability !== "available" ? <p role="status">{unavailable[order.availability]}</p> : <>
       {!embedded && <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-4 text-sm">
         <span className="rounded-md bg-muted px-2 py-1 font-medium">Shopify payment · {order.payment.statusLabel}</span>
