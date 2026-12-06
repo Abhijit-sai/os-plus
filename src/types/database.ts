@@ -473,6 +473,7 @@ export type Order = TenantOwnedBase & {
   vertical_key: TenantVerticalKey;
   runtime_model: OrderRuntimeModel;
   source: OrderSource;
+  source_other?: string | null;
   customer_id: string;
   order_date: string;
   promised_delivery_date: string | null;
@@ -514,6 +515,7 @@ export type OrderLine = TenantOwnedBase & {
 export type OrderItem = TenantOwnedBase & {
   order_id: string;
   catalogue_snapshot?: Json | null;
+  garment_size?: string | null;
   item_type_id: string;
   customer_measurement_id: string | null;
   standard_size_id: string | null;
@@ -1425,6 +1427,7 @@ export type Database = {
           vertical_key?: TenantVerticalKey;
           runtime_model?: OrderRuntimeModel;
           source?: OrderSource;
+          source_other?: string | null;
           customer_id: string;
           order_date?: string;
           promised_delivery_date?: string | null;
@@ -1480,6 +1483,7 @@ export type Database = {
         Insert: TenantOwnedInsertBase & {
           order_id: string;
           catalogue_snapshot?: Json | null;
+          garment_size?: string | null;
           item_type_id: string;
           customer_measurement_id?: string | null;
           standard_size_id?: string | null;

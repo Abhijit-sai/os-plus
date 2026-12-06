@@ -40,6 +40,7 @@ const imports = {
   "@/components/dashboard/metric-card": { MetricCard: () => null },
   "@/components/design-system/status-badge": { StatusBadge: ({ value }) => React.createElement("span", { "data-status": value }, value) },
   "@/features/orders/financial-display": { localOrderReceivable: () => 0, matchesLocalPayment: () => false },
+  "@/features/orders/catalogue-contract": { catalogueSnapshot: () => null },
   "@/features/orders/delivery-date": { deliveryDayOffset: () => null },
   "@/features/orders/shopify-imported": { getImportedShopifyOrders: async () => [], getRetainedShopifyBusinessOrder: async () => null },
   "@/features/orders/shopify-setup": {},
@@ -55,6 +56,7 @@ for (const [path, name] of [
   ["orders/shopify-payment-panel", "ShopifyPaymentPanel"], ["orders/add-order-items-dialog", "AddOrderItemsDialog"],
   ["orders/shopify-delivery-assignment", "ShopifyDeliveryAssignment"], ["settings/shopify-simple-setup", "ShopifyOrdersImport"],
   ["orders/customer-context-sheet", "CustomerContextSheet"], ["orders/edit-order-dialog", "EditOrderDialog"],
+  ["orders/garment-catalogue-picker", "CatalogueThumbnail"], ["orders/packing-slip-sheet", "PackingSlipSheet"],
   ["production/item-workflow-panel", "ItemWorkflowPanel"]
 ]) imports[`@/components/${path}`] = { [name]: () => null };
 

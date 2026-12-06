@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Plus, Trash2 } from "lucide-react";
+import { ChevronDown, Plus, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -11,6 +11,7 @@ import { ChoiceChips, DiscountFields, NumberStepper, OptionalOrderField } from "
 import { GarmentCataloguePicker } from "./garment-catalogue-picker";
 import { GarmentReferenceImages } from "./garment-reference-images";
 import type { CatalogueSearch, CatalogueVariant } from "@/features/orders/catalogue-contract";
+import { garmentSizes } from "@/features/orders/garment-sizes";
 import { discountAmount, type DiscountMode } from "@/features/orders/totals";
 import type { CustomerMeasurement, ItemTypeMeasurementField, ItemTypeStandardSize, Json } from "@/types/database";
 
@@ -42,6 +43,7 @@ type StandardSizeOption = Pick<
 >;
 
 const currency = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+const sizeChoices = garmentSizes.map((size) => ({ value: size, label: size }));
 
 const deliveryOptions = [
   { value: "store_pickup", label: "Store pickup" },
@@ -228,11 +230,12 @@ function QuickAddMeasurementDialog({
 
   return (
     <Dialog
-      title="Add measurement"
+      title="Add measurements"
       description={`Save a ${itemTypeName} measurement and link it to this item.`}
+      confirmClose={() => true}
       trigger={
         <span className="inline-flex h-9 items-center justify-center rounded-md border bg-background px-3 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground">
-          Add measurement
+          Add measurements
         </span>
       }
       className="max-w-2xl"
@@ -359,9 +362,10 @@ export function OrderItemBuilder({
   const [fitReferenceByRowId, setFitReferenceByRowId] = React.useState<Record<string, string>>({});
   const itemTypeById = React.useMemo(() => new Map(itemTypes.map((itemType) => [itemType.id, itemType])), [itemTypes]);
   const customerIdRef = React.useRef(selectedCustomerId ?? "");
-  type Commerce = { quantity: string; price: string; discount: number; mode: DiscountMode; variant?: CatalogueVariant };
-  const emptyCommerce: Commerce = { quantity: "1", price: "0", discount: 0, mode: "amount" };
+  type Commerce = { name: string; size: string; quantity: string; price: string; discount: number; mode: DiscountMode; variant?: CatalogueVariant };
+  const emptyCommerce: Commerce = { name: "", size: "", quantity: "1", price: "0", discount: 0, mode: "amount" };
   const [commerceByRowId, setCommerceByRowId] = React.useState<Record<string, Commerce>>({});
+  const [openRows, setOpenRows] = React.useState<string[]>(["row_1"]);
 
   function updateCommerce(rowId: string, changes: Partial<Commerce>) {
     setCommerceByRowId((current) => ({ ...current, [rowId]: { ...(current[rowId] ?? emptyCommerce), ...changes } }));
@@ -371,6 +375,7 @@ export function OrderItemBuilder({
     const defaultWorkflowId = guided ? itemTypeById.get(typeId)?.default_workflow_id : undefined;
     const compatible = (option: Option) => !option.item_type_id || !typeId || option.item_type_id === typeId;
     setItemTypeByRowId((current) => ({ ...current, [rowId]: typeId }));
+    if (guided) updateCommerce(rowId, { size: "" });
     setWorkflowByRowId((current) => ({
       ...current,
       [rowId]: workflows.find((workflow) => workflow.id === defaultWorkflowId && compatible(workflow))?.id
@@ -398,11 +403,19 @@ export function OrderItemBuilder({
   function addRow() {
     const rowId = createRowId();
     setRowIds((current) => [...current, rowId]);
-    if (guided) requestAnimationFrame(() => document.getElementById(`itemName_${rowId}`)?.focus());
+    if (guided) {
+      setOpenRows((current) => [...current.filter((id) => {
+        const item = commerceByRowId[id];
+        return !item?.name.trim() || !itemTypeByRowId[id] || !workflowByRowId[id] || !item.price ||
+          !Number.isInteger(Number(item.quantity)) || Number(item.quantity) < 1;
+      }), rowId]);
+      requestAnimationFrame(() => document.getElementById(`itemName_${rowId}`)?.focus());
+    }
   }
 
   function removeRow(rowId: string) {
     setRowIds((current) => (current.length === 1 ? current : current.filter((id) => id !== rowId)));
+    setOpenRows((current) => current.filter((id) => id !== rowId));
     setCommerceByRowId((current) => {
       const next = { ...current };
       delete next[rowId];
@@ -473,15 +486,39 @@ export function OrderItemBuilder({
               entries: selectedStandardSizeEntries,
               standards: standardsForItemType
             });
+            const measurementButton = activeCustomerId && selectedItemTypeId ? <QuickAddMeasurementDialog
+              key={`${rowId}-${activeCustomerId}-${selectedItemTypeId}`} customerId={activeCustomerId} itemTypeId={selectedItemTypeId}
+              itemTypeName={itemTypeById.get(selectedItemTypeId)?.name ?? "item"} standards={standardsForItemType}
+              onCreated={(measurement) => {
+                setAvailableMeasurementRecords((current) => [measurement, ...current]);
+                setFitReferenceByRowId((current) => ({ ...current, [rowId]: `customer:${measurement.id}` }));
+              }} /> : null;
+            const Row = guided ? "details" : "div";
 
             return (
-              <div key={rowId} className="min-w-0 space-y-4 py-4">
+              <Row key={rowId} className="group/garment min-w-0 space-y-4 py-4" open={guided ? openRows.includes(rowId) : undefined}
+                onToggle={guided ? (event) => {
+                  if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLDetailsElement)) return;
+                  const isOpen = event.currentTarget.open;
+                  setOpenRows((current) => isOpen === current.includes(rowId) ? current : isOpen ? [...current, rowId] : current.filter((id) => id !== rowId));
+                } : undefined}>
+                {guided && <summary className="flex min-h-11 cursor-pointer list-none items-center gap-3 rounded-md px-2 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+                  <ChevronDown aria-hidden="true" className="size-4 shrink-0 -rotate-90 transition-transform group-open/garment:rotate-0" />
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    <span className="block font-medium">{commerce.name || `Garment ${index + 1}`}</span>
+                    {commerce.name && <span className="block text-xs text-muted-foreground">
+                      {[itemTypeById.get(selectedItemTypeId)?.name, commerce.size && `Size ${commerce.size}`, `Qty ${commerce.quantity || "1"}`].filter(Boolean).join(" · ")}
+                    </span>}
+                  </span>
+                  {commerce.name && <span className="shrink-0 text-sm tabular-nums">{currency.format(lineTotal)}</span>}
+                </summary>}
                 <input type="hidden" name="itemRowId" value={rowId} />
                 <div className="flex items-end gap-3">
                   {guided ? (
                     <div data-garment-picker className="min-w-0 flex-1">
                       <GarmentCataloguePicker id={itemNameId} label={"Garment name" + numberedLabel} required={index === 0}
                         variant={commerce.variant} search={catalogueSearch}
+                        onNameChange={(name) => updateCommerce(rowId, { name })}
                         onSelect={(variant) => {
                           updateCommerce(rowId, { variant, ...(variant ? { price: variant.currency === "INR" ? variant.price.toFixed(2) : "" } : {}) });
                           if (variant) requestAnimationFrame(() => document.getElementById(itemNameId)?.dispatchEvent(new Event("input", { bubbles: true })));
@@ -502,10 +539,25 @@ export function OrderItemBuilder({
                     <ChoiceChips name={`itemTypeId_${rowId}`} label="Garment type" value={selectedItemTypeId}
                       options={itemTypes.map(({ id, name }) => ({ value: id, label: name }))}
                       onChange={(id) => chooseItemType(rowId, id)} />
-                    <ChoiceChips name={`workflowId_${rowId}`} label="Workflow" value={workflowByRowId[rowId] ?? ""}
+                    {selectedItemTypeId && (availableWorkflows.length > 0 ? <ChoiceChips name={`workflowId_${rowId}`} label="Workflow" value={workflowByRowId[rowId] ?? ""}
                       options={availableWorkflows.map(({ id, name }) => ({ value: id, label: name }))}
                       onChange={(id) => setWorkflowByRowId((current) => ({ ...current, [rowId]: id }))} />
+                      : <p className="text-sm text-muted-foreground">No workflow is configured for this garment type.</p>)}
                     {workflowDescription && <p className="text-sm text-muted-foreground">{workflowDescription}</p>}
+                    {selectedItemTypeId && <div className="flex flex-wrap items-end gap-3">
+                      <ChoiceChips name={`garmentSize_${rowId}`} label="Size (optional)" value={commerce.size} options={sizeChoices}
+                        onChange={(size) => {
+                          updateCommerce(rowId, { size });
+                          const standard = availableStandardSizes.find((entry) => entry.size_label.trim().toUpperCase() === size);
+                          setFitReferenceByRowId((current) => current[rowId]?.startsWith("customer:") ? current : { ...current, [rowId]: standard ? `standard:${standard.id}` : "" });
+                        }} />
+                      {measurementButton}
+                      {commerce.size && <Button type="button" variant="ghost" className="min-h-11" onClick={() => {
+                        updateCommerce(rowId, { size: "" });
+                        setFitReferenceByRowId((current) => current[rowId]?.startsWith("standard:") ? { ...current, [rowId]: "" } : current);
+                      }}>Clear size</Button>}
+                      {selectedFitReference.startsWith("customer:") && <p className="basis-full text-xs text-muted-foreground">Measurements linked · {selectedMeasurement?.reference_name}</p>}
+                    </div>}
                     <div className="flex flex-wrap items-start gap-x-5 gap-y-3">
                       <div className="grid min-w-0 flex-1 basis-40 gap-2">
                         <Label htmlFor={`itemUnitPrice_${rowId}`}>Unit price</Label>
@@ -574,8 +626,8 @@ export function OrderItemBuilder({
                 </div>
                   </>
                 )}
-                <details open={guided ? undefined : true}>
-                  {guided && <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md border bg-background px-3 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"><Plus aria-hidden="true" className="size-4" /> Add customizations</summary>}
+                <details className={guided ? "group/custom border-t" : undefined} open={guided ? undefined : true}>
+                  {guided && <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 py-2 text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring">Add customizations <ChevronDown aria-hidden="true" className="size-4 transition-transform group-open/custom:rotate-180" /></summary>}
                   <div className="space-y-4 py-3">
                     <div className="grid gap-3 sm:grid-cols-2">
                       <div className="grid gap-2">
@@ -661,19 +713,7 @@ export function OrderItemBuilder({
                           </optgroup>
                         ) : null}
                       </select>
-                      {activeCustomerId && selectedItemTypeId ? (
-                        <QuickAddMeasurementDialog
-                          key={`${rowId}-${selectedItemTypeId}`}
-                          customerId={activeCustomerId}
-                          itemTypeId={selectedItemTypeId}
-                          itemTypeName={itemTypeById.get(selectedItemTypeId)?.name ?? "item"}
-                          standards={standardsForItemType}
-                          onCreated={(measurement) => {
-                            setAvailableMeasurementRecords((current) => [measurement, ...current]);
-                            setFitReferenceByRowId((current) => ({ ...current, [rowId]: `customer:${measurement.id}` }));
-                          }}
-                        />
-                      ) : null}
+                      {!guided && measurementButton}
                     </div>
                     {selectedStandardSize ? (
                       <div className="rounded-md border bg-background p-3 text-sm">
@@ -736,7 +776,7 @@ export function OrderItemBuilder({
               </div>
                   </div>
                 </details>
-            </div>
+            </Row>
             );
           })}
         </div>

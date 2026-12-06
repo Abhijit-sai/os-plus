@@ -115,6 +115,7 @@ function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=fa
   '@/features/production/instances':{createWorkflowInstanceForOrderItem:async(item)=>{workflowItems.push(item.id);return 'fixture-instance';}},
   '@/features/orders/totals':load('src/features/orders/totals.ts',{}),
   '@/features/orders/reference-images':load('src/features/orders/reference-images.ts',{}),
+  './garment-sizes':load('src/features/orders/garment-sizes.ts',{}),
   './shopify-catalogue':{verifyOrderCatalogueSelection:async(_context,variantIds)=>new Map(variantIds.filter(id=>id===catalogue?.id).map(id=>[id,catalogue]))},
   '@/features/attachments/actions':{createAttachmentAction:async(data)=>{
    uploads.push([data.get('entityType'),data.get('entityId'),data.get('file').name]);
@@ -157,6 +158,9 @@ test('manual creation saves a verified variant, keeps price editable, allocates 
  const variant={id:'gid://shopify/ProductVariant/123',shop:'fixture.myshopify.com',sku:'FIXTURE-XL',name:'Fixture shirt',variant:'XL',image:null,price:500,currency:'INR'};
  const h=orderHarness('manager',null,{catalogue:variant});
  const form=formWithoutPayment();
+ form.set('source','other');
+ form.set('sourceOther','  Weekend pop-up  ');
+ form.set('garmentSize_row_1','2XL');
  form.set('catalogueVariant_row_1',variant.id);
  form.set('itemDiscountMode_row_1','percent');
  form.set('itemDiscountValue_row_1','10');
@@ -165,6 +169,8 @@ test('manual creation saves a verified variant, keeps price editable, allocates 
  const parent=await createFromForm(h,form);
  const [linked,custom]=h.writes.find(w=>w.table==='order_items').value;
  assert.deepEqual(linked.catalogue_snapshot,variant);
+ assert.equal(linked.garment_size,'2XL');
+ assert.equal(parent.source_other,'Weekend pop-up');
  assert.equal(linked.unit_price,100);
  assert.ok(!custom.catalogue_snapshot);
  assert.equal(parent.discount_amount,60.01);
@@ -172,6 +178,18 @@ test('manual creation saves a verified variant, keeps price editable, allocates 
  assert.equal(Math.round((linked.final_price+custom.final_price)*100),13999);
  assert.deepEqual(h.uploads,[['order_item',linked.id,'fixture.png']]);
  assert.ok(h.workflowItems.includes(linked.id));
+});
+
+test('Other requires a descriptive source, garment sizes are checked, and a stale source label is discarded',async()=>{
+ for(const scenario of ['empty-source','invalid-size']) {
+  const h=orderHarness(); const form=formWithoutPayment();
+  if(scenario==='empty-source'){form.set('source','other');form.set('sourceOther','  ');}
+  else form.set('garmentSize_row_1','4XL');
+  const state=await h.actions.createOrderFormAction(emptyOrderState,form);
+  assert.equal(state.ok,false); assert.equal(h.writes.length,0);
+ }
+ const form=formWithoutPayment(); form.set('sourceOther','stale detail');
+ assert.ok(!Object.hasOwn(await createFromForm(orderHarness(),form),'source_other'));
 });
 
 test('missing catalogue migration, unavailable variants and invalid uploads fail before writes',async()=>{

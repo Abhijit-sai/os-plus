@@ -16,7 +16,7 @@ function formatOrderDate(value: string) {
 
 async function loadPrintableImage(url: string, signal: AbortSignal) {
   try {
-    // Callers only supply validated Shopify CDN images and verified tenant logos.
+    // Callers only supply validated Shopify CDN image URLs.
     const response = await fetch(url, { redirect: "error", signal, cache: "no-store" });
     const type = response.headers.get("Content-Type")?.split(";")[0];
     if (!response.ok || (type !== "image/png" && type !== "image/jpeg")) {
@@ -34,7 +34,7 @@ async function loadPrintableImage(url: string, signal: AbortSignal) {
 
 export async function renderPackingSlipPdf(slip: PackingSlip) {
   const images = new Map<string, string>();
-  const urls = [...new Set([slip.logo, ...slip.groups.flatMap((group) => group.items.map((item) => item.image))]
+  const urls = [...new Set(slip.groups.flatMap((group) => group.items.map((item) => item.image))
     .filter((url): url is string => Boolean(url)))].slice(0, 24);
   const signal = AbortSignal.timeout(4000);
   for (let index = 0; index < urls.length && !signal.aborted; index += 6) {
@@ -45,10 +45,9 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
   }
 
   function makeDocument(withImages: boolean): TDocumentDefinitions {
-    const logo = withImages && slip.logo ? images.get(slip.logo) : undefined;
     const content: Content[] = [
       { columns: [
-        { stack: [...(logo ? [{ image: logo, fit: [94, 44] as [number, number] }] : []), { text: slip.store, bold: true, fontSize: 13 }] },
+        { text: slip.store, bold: true, fontSize: 13 },
         { stack: [
           { text: slip.reference || slip.number, fontSize: 17, bold: true },
           ...(slip.reference ? [{ text: slip.number }] : []),
@@ -67,14 +66,16 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
       const row = (item: PackingLine): TableCell[] => {
         const image = withImages && item.image ? images.get(item.image) : undefined;
         return [
-          { columns: [...(image ? [{ image, fit: [34, 34] as [number, number], width: 38 }] : []), { text: item.name }] },
-          item.variant || "—", item.sku || "—", { text: String(item.quantity), alignment: "right" },
+          { columns: [...(image ? [{ image, fit: [38, 38] as [number, number], width: 46 }] : []), { stack: [
+            { text: item.name, bold: true }, ...(item.variant ? [{ text: item.variant, margin: [0, 3, 0, 0] as [number, number, number, number] }] : []),
+          ] }] },
+          { text: String(item.quantity), alignment: "right" },
         ];
       };
       content.push({
         table: {
-          headerRows: 1, dontBreakRows: true, widths: ["*", 99, 88, 32],
-          body: [[{ text: "Item", bold: true }, { text: "Variant / Size", bold: true }, { text: "SKU", bold: true }, { text: "Qty", bold: true, alignment: "right" }], ...group.items.map(row)],
+          headerRows: 1, dontBreakRows: true, widths: ["*", 62],
+          body: [[{ text: "Items", bold: true }, { text: "Quantity", bold: true, alignment: "right" }], ...group.items.map(row)],
         },
         layout: { vLineWidth: () => 0, hLineWidth: () => 0.5, hLineColor: () => rule, paddingTop: () => 7, paddingBottom: () => 7 },
       });
@@ -90,7 +91,7 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
         margin: [36, 7, 36, 0], fontSize: 8,
         stack: [
           { canvas: [{ type: "line", x1: 0, x2: 523, y1: 0, y2: 0, lineColor: rule, lineWidth: 0.5 }] },
-          { columns: [{ text: slip.store, bold: true }, { text: `${page} / ${pages}`, alignment: "right" }], margin: [0, 5, 0, 2] },
+          { columns: [{ text: `Thank you for shopping with ${slip.store}.`, bold: true }, { text: `${page} / ${pages}`, width: 38, alignment: "right" }], margin: [0, 5, 0, 2] },
           ...(slip.storeAddress ? [{ text: slip.storeAddress.replace(/\s+/g, " ").slice(0, 220) }] : []),
         ],
       }),

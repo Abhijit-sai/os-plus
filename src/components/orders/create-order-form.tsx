@@ -33,7 +33,6 @@ const deliveryOptions = [
   { value: "self_delivery", label: "Self delivery", icon: Truck },
   { value: "courier", label: "Courier", icon: Package },
 ];
-const selectClass = "min-h-11 w-full min-w-0 rounded-md border bg-background px-3 text-sm";
 const initialState: CreateOrderFormState = { ok: false, message: null, reviewOrders: false };
 const money = new Intl.NumberFormat("en-IN", { currency: "INR", style: "currency" });
 const date = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "UTC" });
@@ -61,6 +60,7 @@ function readSummary(form: HTMLFormElement, data = new FormData(form)) {
     name: value("itemName_" + row),
     garmentType: selectedLabel(form, "itemTypeId_" + row),
     workflow: selectedLabel(form, "workflowId_" + row),
+    size: value("garmentSize_" + row),
     quantity,
     unitPrice,
     discountAmount: discountAmount(quantity * unitPrice, discount.value, discount.mode),
@@ -80,10 +80,11 @@ function readSummary(form: HTMLFormElement, data = new FormData(form)) {
   const payment = Number(value("initialPaymentAmount"));
   return {
     items,
+    itemCount: items.reduce((sum, item) => sum + (Number.isFinite(item.quantity) ? item.quantity : 0), 0),
     payment,
     customer: value("customerId") ? customer?.value : undefined,
     reference: value("referenceOrderId"),
-    source: selectedLabel(form, "source"),
+    source: value("source") === "other" ? value("sourceOther") || "Other" : selectedLabel(form, "source"),
     orderDate: value("orderDate"),
     delivery: selectedLabel(form, "deliveryType"),
     address: value("deliveryAddress"),
@@ -146,6 +147,7 @@ export function CreateOrderForm({
   const [returnToReview, setReturnToReview] = useState(false);
   const [recordPayment, setRecordPayment] = useState(false);
   const [paymentAmount, setPaymentAmount] = useState("");
+  const [source, setSource] = useState("walk_in");
   const [deliveryType, setDeliveryType] = useState("store_pickup");
   const [summary, setSummary] = useState<ReturnType<typeof readSummary>>();
   const [validationError, setValidationError] = useState("");
@@ -224,6 +226,9 @@ export function CreateOrderForm({
     }
     if (!data.get("customerId")) {
       return fail(0, form.querySelector("#customerSearch"), "Choose a customer from the search results or add a new one.");
+    }
+    if (data.get("source") === "other" && !String(data.get("sourceOther") ?? "").trim()) {
+      return fail(0, control("sourceOther"), "Enter the order source for Other.");
     }
     for (let section = 0; section <= through; section++) {
       const fields = form.querySelectorAll<FormControl>('[data-order-step="' + section + '"] input, [data-order-step="' + section + '"] select, [data-order-step="' + section + '"] textarea');
@@ -329,7 +334,15 @@ export function CreateOrderForm({
             {validationError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{validationError}</p>}
             <section hidden={step !== 0} data-order-step="0" className="space-y-5">
               {customerPicker}
-              <ChoiceChips name="source" label="Order source" options={sources} defaultValue="walk_in" />
+              <ChoiceChips name="source" label="Order source" options={sources} value={source} onChange={(value) => {
+                setSource(value);
+                if (value === "other") requestAnimationFrame(() => document.getElementById("sourceOther")?.focus());
+              }} />
+              <div hidden={source !== "other"} className="space-y-2">
+                <Label htmlFor="sourceOther">Other order source</Label>
+                <Input id="sourceOther" name="sourceOther" placeholder="For example, referral or pop-up" maxLength={120}
+                  disabled={source !== "other"} required={source === "other"} />
+              </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <div className="grid gap-2">
                   <Label htmlFor="referenceOrderId">Reference ID <span className="text-muted-foreground">(optional)</span></Label>
@@ -377,7 +390,7 @@ export function CreateOrderForm({
                       {item.catalogue?.image && <CatalogueThumbnail image={item.catalogue.image} name="" />}
                       <div className="min-w-0">
                       <p className="font-medium">{item.name} × {item.quantity} <span className="text-muted-foreground">· {money.format(item.unitPrice)} each</span></p>
-                      <p className="text-muted-foreground">{[item.garmentType, item.workflow, item.fit, item.color].filter(Boolean).join(" · ")}</p>
+                      <p className="text-muted-foreground">{[item.garmentType, item.size && `Size ${item.size}`, item.workflow, item.fit, item.color].filter(Boolean).join(" · ")}</p>
                       {item.catalogue && <p className="text-xs text-muted-foreground">{[item.catalogue.variant, item.catalogue.sku && "SKU " + item.catalogue.sku].filter(Boolean).join(" · ")}</p>}
                       {item.customization && <p>{item.customization}</p>}
                       {item.images > 0 && <p className="text-xs text-muted-foreground">{item.images} reference {item.images === 1 ? "image" : "images"}</p>}
@@ -412,6 +425,8 @@ export function CreateOrderForm({
                         setPaymentAmount("");
                         setValidationError("");
                       } else {
+                        const total = formRef.current ? readSummary(formRef.current).totals.totalAmount : 0;
+                        setPaymentAmount(total > 0 ? total.toFixed(2) : "");
                         requestAnimationFrame(() => paymentAmountRef.current?.focus());
                       }
                     }}
@@ -422,7 +437,7 @@ export function CreateOrderForm({
                 <fieldset id={paymentPanelId} hidden={!recordPayment} className="space-y-3">
                   {recordPayment && <>
                     <p className="text-sm text-muted-foreground">The payment will be recorded when you create the order.</p>
-                    <div className="grid gap-4 sm:grid-cols-2">
+                    <div className="grid items-start gap-4 sm:grid-cols-[1fr_1fr]">
                       <div className="grid min-w-0 gap-2">
                         <Label htmlFor="initialPaymentAmount">Amount received</Label>
                         <div className="flex flex-wrap items-center gap-2">
@@ -433,20 +448,16 @@ export function CreateOrderForm({
                         </div>
                       </div>
                       <div className="grid min-w-0 gap-2">
-                        <Label htmlFor="initialPaymentModeId">Payment method <span className="text-muted-foreground">(optional)</span></Label>
-                        <select id="initialPaymentModeId" name="initialPaymentModeId" className={selectClass}>
-                          <option value="">Select a method</option>
-                          {paymentModes.map((mode) => <option key={mode.id} value={mode.id}>{mode.name}</option>)}
-                        </select>
+                        <Label htmlFor="initialPaymentDate">Payment date</Label>
+                        <Input id="initialPaymentDate" name="initialPaymentDate" type="date" defaultValue={today} required />
                       </div>
+                      <div className="sm:col-span-2"><ChoiceChips name="initialPaymentModeId" label="Payment method (optional)"
+                        options={[...paymentModes.map((mode) => ({ value: mode.id, label: mode.name })), { value: "", label: "Unspecified" }]}
+                        defaultValue="" /></div>
                     </div>
                     <details className="border-t">
-                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Payment date, reference and notes</summary>
+                      <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Payment reference and notes</summary>
                       <div className="grid gap-4 sm:grid-cols-2">
-                        <div className="grid gap-2">
-                          <Label htmlFor="initialPaymentDate">Payment date</Label>
-                          <Input id="initialPaymentDate" name="initialPaymentDate" type="date" defaultValue={today} />
-                        </div>
                         <div className="grid gap-2">
                           <Label htmlFor="initialPaymentReference">Payment reference</Label>
                           <Input id="initialPaymentReference" name="initialPaymentReference" />
@@ -473,7 +484,12 @@ export function CreateOrderForm({
 
           <aside aria-label="Order summary" className="min-w-0 space-y-3 rounded-md bg-muted/50 p-4 lg:sticky lg:top-24">
             <h2 className="font-semibold">Order summary</h2>
-            <p className="break-words text-sm">{summary?.customer ?? "Customer not selected"}{summary?.items.length ? " · " + summary.items.length + (summary.items.length === 1 ? " garment line" : " garment lines") : ""}</p>
+            <div className="space-y-1">
+              <p className="break-words text-sm">{summary?.customer ?? "Customer not selected"}</p>
+              {!!summary?.items.length && <p className="text-sm text-muted-foreground">
+                {summary.itemCount} {summary.itemCount === 1 ? "item" : "items"}
+              </p>}
+            </div>
             {summary?.reference && <p className="break-words text-sm text-muted-foreground">Ref {summary.reference}</p>}
             {summary && (step === 3 || summary.items.length > 0) && (
               <dl className="space-y-2 text-sm tabular-nums">

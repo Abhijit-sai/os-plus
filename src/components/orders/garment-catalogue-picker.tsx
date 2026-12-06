@@ -8,17 +8,18 @@ import { Input } from "@/components/ui/input";
 import type { CatalogueSearch, CatalogueVariant } from "@/features/orders/catalogue-contract";
 
 export function CatalogueThumbnail({ image, name }: { image: string; name: string }) {
-  return image ? <Image unoptimized src={image} alt={name} width={48} height={48}
+  return image ? <Image unoptimized src={image} alt={name} width={48} height={48} referrerPolicy="no-referrer"
     className="size-12 shrink-0 rounded-md border bg-muted object-cover" /> : null;
 }
 
-export function GarmentCataloguePicker({ id, label, required, search, variant, onSelect }: {
+export function GarmentCataloguePicker({ id, label, required, search, variant, onSelect, onNameChange }: {
   id: string;
   label: string;
   required: boolean;
   search?: CatalogueSearch;
   variant?: CatalogueVariant;
   onSelect: (variant?: CatalogueVariant) => void;
+  onNameChange: (name: string) => void;
 }) {
   const [name, setName] = useState("");
   const [open, setOpen] = useState(false);
@@ -44,7 +45,10 @@ export function GarmentCataloguePicker({ id, label, required, search, variant, o
 
   function choose(choice?: CatalogueVariant) {
     onSelect(choice);
-    if (choice) setName(choice.name);
+    if (choice) {
+      setName(choice.name);
+      onNameChange(choice.name);
+    }
     setOpen(false);
     setActive(-1);
   }
@@ -68,6 +72,7 @@ export function GarmentCataloguePicker({ id, label, required, search, variant, o
             }}
             onChange={(event) => {
               setName(event.target.value);
+              onNameChange(event.target.value);
               onSelect(undefined);
               setActive(-1);
               setResult(undefined);

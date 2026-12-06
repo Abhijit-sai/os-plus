@@ -6,6 +6,7 @@ import { getImportedShopifyOrders,getRetainedShopifyBusinessOrder,getShopifyDraf
 import { ShopifyImportedOrder } from "@/components/orders/shopify-imported-order";
 import { CatalogueThumbnail } from "@/components/orders/garment-catalogue-picker";
 import { catalogueSnapshot } from "@/features/orders/catalogue-contract";
+import { PackingSlipSheet } from "@/components/orders/packing-slip-sheet";
 import { ShopifyDraftSetupForm } from "@/components/orders/shopify-draft-setup-form";
 import { ShopifyDeliveryAssignment } from "@/components/orders/shopify-delivery-assignment";
 import { getShopifyManagerSetup } from "@/features/orders/shopify-setup";
@@ -202,8 +203,9 @@ export default async function OrderDetailPage({
   });
 
   const isShopify = order.source === "shopify";
+  const localOrder = !isShopify && order.delivery_type ? { ...order, delivery_type: order.delivery_type } : null;
   const reference = order.reference_order_id?.trim();
-  const sourceLabel = order.source === "walk_in" ? "Walk-in" : order.source.replaceAll("_", " ");
+  const sourceLabel = order.source === "other" && order.source_other ? order.source_other : order.source === "walk_in" ? "Walk-in" : order.source.replaceAll("_", " ");
   const deliveredBy = order.promised_delivery_date;
   const promisedDate = deliveredBy ? orderDateFormatter.format(new Date(deliveredBy)) : null;
   const canManageOrders = hasPermission(context.membership.role, "orders:manage");
@@ -247,7 +249,7 @@ export default async function OrderDetailPage({
     order.order_status === "delivered" ||
     (items.length > 0 && items.every((item) => item.item_status === "delivered"));
 
-  const customerMessages = !isShopify && (
+  const customerMessages = localOrder && (
     <Card className="mb-4">
       <CardHeader>
         <div className="flex flex-col justify-between gap-3 md:flex-row md:items-start">
@@ -261,7 +263,7 @@ export default async function OrderDetailPage({
             <OrderMessageDialog
               channel="whatsapp"
               customer={customer}
-              order={order}
+              order={localOrder}
               tenant={context.tenant}
               trackingUrl={trackingPath}
               triggerType="manual_tracking_link"
@@ -269,7 +271,7 @@ export default async function OrderDetailPage({
             <OrderMessageDialog
               channel="email"
               customer={customer}
-              order={order}
+              order={localOrder}
               tenant={context.tenant}
               trackingUrl={trackingPath}
               triggerType="manual_tracking_link"
@@ -279,7 +281,7 @@ export default async function OrderDetailPage({
                 <OrderMessageDialog
                   channel="whatsapp"
                   customer={customer}
-                  order={order}
+                  order={localOrder}
                   tenant={context.tenant}
                   trackingUrl={trackingPath}
                   triggerType="manual_payment_reminder"
@@ -287,7 +289,7 @@ export default async function OrderDetailPage({
                 <OrderMessageDialog
                   channel="email"
                   customer={customer}
-                  order={order}
+                  order={localOrder}
                   tenant={context.tenant}
                   trackingUrl={trackingPath}
                   triggerType="manual_payment_reminder"
@@ -345,8 +347,8 @@ export default async function OrderDetailPage({
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button asChild variant="outline"><Link href={`/orders/${order.id}/packing-slip`}>Packing slip</Link></Button>
-          {!isShopify && canManageOrders && <>
+          <PackingSlipSheet orderId={order.id} />
+          {localOrder && canManageOrders && <>
             <AddOrderItemsDialog
               orderId={order.id}
               customerId={order.customer_id}
@@ -360,7 +362,7 @@ export default async function OrderDetailPage({
               standardSizes={standardSizes}
             />
             <EditOrderDialog
-              order={order}
+              order={localOrder}
               items={items}
               itemTypes={itemTypes}
               measurements={customerMeasurements}
@@ -442,6 +444,7 @@ export default async function OrderDetailPage({
                       {catalogue?.image && <CatalogueThumbnail image={catalogue.image} name="" />}
                       <div className="min-w-0 flex-1 space-y-1">
                         <h3 className="break-words text-base font-semibold sm:text-lg">{item.name} × {item.quantity}</h3>
+                        {item.garment_size && <p className="text-xs text-muted-foreground">Size {item.garment_size}</p>}
                         {catalogue && <p className="break-words text-xs text-muted-foreground">
                           {['Shopify', catalogue.variant, catalogue.sku && `SKU ${catalogue.sku}`].filter(Boolean).join(' · ')}
                         </p>}
@@ -643,9 +646,9 @@ export default async function OrderDetailPage({
             </div>
             <div className="flex flex-wrap gap-2">
               {canAssignDelivery && <ShopifyDeliveryAssignment orderId={order.id} />}
-              {!isShopify && !promisedDate && canManageOrders && !isFullyDelivered && order.order_status !== "cancelled" && (
+              {localOrder && !promisedDate && canManageOrders && !isFullyDelivered && order.order_status !== "cancelled" && (
                 <EditOrderDialog
-                  order={order}
+                  order={localOrder}
                   items={items}
                   itemTypes={itemTypes}
                   measurements={customerMeasurements}

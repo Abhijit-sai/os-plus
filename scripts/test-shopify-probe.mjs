@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { z } from "zod";
 import { canonicalShopDomain } from "../src/integrations/shopify/config.ts";
 import { readBoundedBody } from "../src/integrations/shopify/bounded-body.ts";
-import { readShopifyProbeGraphQL } from "../src/integrations/shopify/client.ts";
+import { readShopifyCatalogueGraphQL, readShopifyProbeGraphQL } from "../src/integrations/shopify/client.ts";
 import { getShopifyProbeConfig } from "../src/integrations/shopify/probe-config.ts";
 import { createShopifyTokenProvider } from "../src/integrations/shopify/client-credentials.ts";
 import { createShopifyConnectionTester } from "../src/integrations/shopify/connection-test.ts";
@@ -27,6 +27,29 @@ const data = { shop: { id: "gid://shopify/Shop/123", myshopifyDomain: env.SHOPIF
 const code = expected => error => error instanceof ShopifyIntegrationError && error.code === expected;
 const tokenResponse = payload => new Response(JSON.stringify(payload), { status: 200 });
 const graphResponse = payload => new Response(JSON.stringify(payload), { headers: { "X-Shopify-API-Version": "2026-10" } });
+
+test("catalogue reads authenticate to the exact approved shop and reject Preview and foreign actors", async () => {
+  const settings = { ...env, SHOPIFY_CONNECTION_SCREEN_ENABLED: "true", SHOPIFY_AUTOMATIC_ORDER_CREATION_ENABLED: "true" };
+  const input = { shopDomain: env.SHOPIFY_SHOP_DOMAIN, accessToken: token.access_token, connectionEnvironment: "production",
+    query: "query CatalogueCheck { productVariants(first: 1) { nodes { id } } }", variables: {},
+    schema: z.object({ productVariants: z.object({ nodes: z.array(z.object({ id: z.string() })) }) }),
+    signal: AbortSignal.timeout(1000) };
+  const manager = { ...actor, role: "manager" };
+  let calls = 0;
+  const transport = async (url, options) => {
+    calls++;
+    assert.equal(String(url), `https://${env.SHOPIFY_SHOP_DOMAIN}/admin/api/2026-10/graphql.json`);
+    assert.equal(new Headers(options.headers).get("X-Shopify-Access-Token"), token.access_token);
+    assert.equal(JSON.parse(options.body).query, input.query);
+    return graphResponse({ data: { productVariants: { nodes: [{ id: "gid://shopify/ProductVariant/1" }] } } });
+  };
+  const output = await readShopifyCatalogueGraphQL(input, manager, settings, transport);
+  assert.equal(output.data.productVariants.nodes.length, 1);
+  await assert.rejects(readShopifyCatalogueGraphQL(input, manager, { ...settings, VERCEL_ENV: "preview" }, transport), code("CONFIGURATION_INVALID"));
+  await assert.rejects(readShopifyCatalogueGraphQL(input, { ...manager, membershipTenantId: foreignId }, settings, transport), code("ACCESS_DENIED"));
+  await assert.rejects(readShopifyCatalogueGraphQL(input, { ...manager, role: "worker" }, settings, transport), code("ACCESS_DENIED"));
+  assert.equal(calls, 1);
+});
 const request = (body = {}, options = {}) => new Request(`${env.SHOPIFY_APPLICATION_ORIGIN}/api/integrations/shopify/test-connection`, {
   method: "POST", headers: { origin: env.SHOPIFY_APPLICATION_ORIGIN, "content-type": "application/json", ...options.headers },
   body: typeof body === "string" ? body : JSON.stringify(body),

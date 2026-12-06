@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { EditOrderSource } from "./edit-order-source";
 import type {
   CustomerMeasurement,
   ItemType,
@@ -24,13 +25,6 @@ type EditOrderDialogProps = {
   standardSizes: ItemTypeStandardSize[];
   entryPoint?: "details" | "promisedDate";
 };
-
-const sourceOptions = [
-  { value: "walk_in", label: "Walk-in" },
-  { value: "shopify_manual", label: "Shopify manual" },
-  { value: "whatsapp", label: "WhatsApp" },
-  { value: "other", label: "Other" },
-];
 
 const deliveryOptions = [
   { value: "store_pickup", label: "Store pickup" },
@@ -151,21 +145,7 @@ export function EditOrderDialog({
                 placeholder="Optional"
               />
             </div>
-            <div className="grid gap-2">
-              <Label htmlFor="edit-source">Source</Label>
-              <select
-                id="edit-source"
-                name="source"
-                defaultValue={order.source}
-                className="h-10 rounded-md border bg-background px-3 text-sm"
-              >
-                {sourceOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <EditOrderSource initialSource={order.source} description={order.source_other} />
             <div className="grid gap-2">
               <Label htmlFor="edit-orderDate">Order date</Label>
               <Input

@@ -360,7 +360,7 @@ export default async function OrdersPage({
                     )}
                   </div>
 
-                  <p className="capitalize text-muted-foreground">{formatEnum(order.source)}</p>
+                  <p className={`break-words text-muted-foreground ${order.source_other ? "" : "capitalize"}`}>{order.source_other || formatEnum(order.source)}</p>
 
                   <div>
                     <p className="font-medium">{order.source === "shopify" ? "Not collected here" : `₹${formatMoney(receivable)}`}</p>

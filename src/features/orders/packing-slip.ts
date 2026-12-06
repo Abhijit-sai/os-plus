@@ -5,7 +5,6 @@ import { z } from "zod";
 import { hasPermission } from "@/lib/permissions/roles";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/server";
 import { requireTenantContext } from "@/lib/tenant/context";
-import { getSupabaseUrl } from "@/lib/env/supabase";
 import { safeShopifyImageUrl } from "@/integrations/shopify/image-reference";
 import type { ShopifyCommercialDetails } from "@/integrations/shopify/commercial-order";
 import type { DeliveryType } from "@/types/database";
@@ -13,13 +12,12 @@ import { catalogueSnapshot } from "./catalogue-contract";
 import { indiaBusinessDate } from "./delivery-date";
 import { getImportedShopifyOrders, getRetainedShopifyBusinessOrder } from "./shopify-imported";
 
-export type PackingLine = { id: string; name: string; variant: string | null; sku: string | null; quantity: number; image: string | null };
+export type PackingLine = { id: string; name: string; variant: string | null; quantity: number; image: string | null };
 type Address = { label: string; lines: string[] };
 export type PackingGroup = { label: string; address: Address | null; items: PackingLine[] };
 export type PackingSlip = {
   id: string;
   store: string;
-  logo: string | null;
   storeAddress: string | null;
   reference: string | null;
   number: string;
@@ -33,18 +31,6 @@ export type PackingSlip = {
 const deliveryLabels: Record<DeliveryType, string> = {
   store_pickup: "Store pickup", self_delivery: "Self delivery", courier: "Courier",
 };
-
-function safeTenantLogo(url: string | null, slug: string) {
-  try {
-    const image = new URL(url ?? "");
-    const origin = new URL(getSupabaseUrl()).origin;
-    return image.protocol === "https:" && image.origin === origin && !image.username && !image.password &&
-      image.pathname.startsWith(`/storage/v1/object/public/tenant-assets/${encodeURIComponent(slug)}/logo/`)
-      ? image.href : null;
-  } catch {
-    return null;
-  }
-}
 
 function sourceAddress(label: string, address: ShopifyCommercialDetails["shippingAddress"]) {
   if (!address) return null;
@@ -65,7 +51,7 @@ export async function getPackingSlip(id: string): Promise<PackingSlip> {
   const context = await requireTenantContext();
   if (!hasPermission(context.membership.role, "orders:view")) notFound();
   const tenant = context.tenant;
-  const common = { id, store: tenant.store_name, logo: safeTenantLogo(tenant.logo_url, tenant.slug), storeAddress: tenant.registered_address };
+  const common = { id, store: tenant.store_name, storeAddress: tenant.registered_address };
   const [draft] = await getImportedShopifyOrders(id);
   if (draft) {
     if (draft.availability !== "available") {
@@ -74,7 +60,7 @@ export async function getPackingSlip(id: string): Promise<PackingSlip> {
     const groups = [{
       label: "Shopify order", address: sourceAddress("Ship to", draft.shippingAddress),
       items: draft.lines.filter((line) => line.requiresShipping && line.currentQuantity > 0).map((line) => ({
-        id: line.id, name: line.title, variant: line.variant, sku: line.sku,
+        id: line.id, name: line.title, variant: line.variant,
         quantity: line.currentQuantity, image: safeShopifyImageUrl(line.image?.url),
       })),
     }];
@@ -126,8 +112,7 @@ export async function getPackingSlip(id: string): Promise<PackingSlip> {
     };
     group.items.push({
       id: item.id, name: item.name, quantity: item.quantity,
-      variant: catalog?.variant ?? matchingSource?.variant ?? (item.standard_size_id ? sizeById.get(item.standard_size_id) ?? null : null),
-      sku: catalog?.sku ?? matchingSource?.sku ?? null,
+      variant: item.garment_size ?? (item.standard_size_id ? sizeById.get(item.standard_size_id) : null) ?? catalog?.variant ?? matchingSource?.variant ?? null,
       image: catalog?.image ?? null,
     });
     byDelivery.set(method, group);

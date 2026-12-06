@@ -24,6 +24,7 @@ const {ShopifyImportedOrder,ShopifyImportedOrderList}=load('../src/components/or
   '@/components/layout/command-bar':load('../src/components/layout/command-bar.tsx',utils),
   '@/components/dashboard/metric-card':load('../src/components/dashboard/metric-card.tsx',{...utils,'@/components/ui/card':cards}),
   '@/components/orders/shopify-image-preview':{ShopifyImagePreview:()=>null},
+  '@/components/orders/packing-slip-sheet':{PackingSlipSheet:()=>null},
   'next/link':{__esModule:true,default:({children,...props})=>React.createElement('a',props,children)},
   '@/components/ui/button':{Button:({children})=>children},
 });

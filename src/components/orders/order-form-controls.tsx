@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useState, type ComponentType } from "react";
+import { useId, useRef, useState, type ComponentType } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { DiscountMode } from "@/features/orders/totals";
@@ -93,22 +93,21 @@ export function DiscountFields({ name, suffix = "", label, onChange }: {
   onChange?: (value: number, mode: DiscountMode) => void;
 }) {
   const [mode, setMode] = useState<DiscountMode>("amount");
-  const [value, setValue] = useState("0");
+  const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
   return (
     <div className="flex flex-wrap items-center gap-2" role="group" aria-label={label}>
       <input type="hidden" name={name + "Mode" + suffix} value={mode} />
       {discountModes.map((option) => (
         <button type="button" key={option.mode} aria-pressed={mode === option.mode}
-          aria-label={option.label} onClick={() => { setMode(option.mode); onChange?.(Number(value), option.mode); }}
+          aria-label={option.label} onClick={() => { setMode(option.mode); onChange?.(Number(inputRef.current?.value ?? 0), option.mode); }}
           className={cn("min-h-11 min-w-11 rounded-md border px-2 text-sm focus-visible:ring-2 focus-visible:ring-ring",
             mode === option.mode && "border-teal-700 bg-teal-50 text-teal-900 dark:bg-teal-950 dark:text-teal-100")}>{option.symbol}</button>
       ))}
       <label className="sr-only" htmlFor={id}>{label}</label>
-      <Input id={id} name={name + "Value" + suffix} type="number" min="0" step="0.01"
-        max={mode === "percent" ? 100 : undefined} value={value} onChange={(event) => {
-          setValue(event.target.value); onChange?.(Number(event.target.value), mode);
-        }} className="w-28 min-h-11" />
+      <Input ref={inputRef} id={id} name={name + "Value" + suffix} type="number" min="0" step="0.01"
+        max={mode === "percent" ? 100 : undefined} defaultValue="0"
+        onChange={(event) => onChange?.(Number(event.target.value), mode)} className="w-28 min-h-11" />
     </div>
   );
 }

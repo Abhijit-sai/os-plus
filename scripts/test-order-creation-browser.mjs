@@ -9,7 +9,17 @@ const origin = 'http://127.0.0.1:' + (process.env.OSPLUS_ORDER_PREVIEW_PORT || '
 const browser = await chromium.launch({ headless: true, channel: process.env.OSPLUS_BROWSER_CHANNEL || 'msedge' });
 const errors = [];
 const context = await browser.newContext({ viewport: { width: 1440, height: 940 } });
+const measurementRequests = [];
 await context.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+await context.route(origin + '/api/customer-measurements', async route => {
+  const input = route.request().postDataJSON();
+  measurementRequests.push(input);
+  await route.fulfill({ json: { measurement: {
+    id: '10000000-0000-4000-8000-000000000071', customer_id: input.customerId, item_type_id: input.itemTypeId,
+    reference_name: input.referenceName, is_default: input.isDefault, updated_at: '2026-12-06',
+    measurement_data_json: input.measurementData, notes: input.notes,
+  } } });
+});
 await context.route('https://cdn.shopify.com/s/files/1/fictional.png', route => route.fulfill({
   contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="#ddd"/></svg>',
 }));
@@ -58,7 +68,10 @@ try {
   await label('Customer').fill('Fictional');
   await label('Customer').press('ArrowDown');
   await page.getByRole('button', { name: /Fictional buyer/ }).press('Enter');
-  await choose('Order source', 'WhatsApp');
+  await choose('Order source', 'Other');
+  await button('Continue to items').click();
+  await page.getByRole('alert').getByText(/Enter the order source/).waitFor();
+  await label('Other order source').fill('Fictional pop-up');
   await label('Order date').fill('2026-11-30');
   await button('Add note').click();
   await label('Internal order notes').fill('Fictional order note');
@@ -67,9 +80,25 @@ try {
 
   await heading('Add garments').waitFor();
   assert.equal(await label('Customization').isVisible(), false);
+  assert.equal(await page.getByRole('group', { name: 'Workflow', exact: true }).count(), 0);
   await label('Garment name').fill('Fictional trousers');
   await page.getByRole('option', { name: /as a custom garment/ }).click();
   await choose('Garment type', 'Pants');
+  assert.equal(await page.getByRole('radio', { name: 'Shirt production' }).count(), 0);
+  await choose('Size (optional)', '2XL');
+  assert.equal(await page.getByRole('radio', { name: '2XL', exact: true }).isChecked(), true);
+  assert.equal(await button('Add measurements').isVisible(), true);
+  await button('Add measurements').click();
+  const measurements = page.getByRole('dialog', { name: 'Add measurements' });
+  await measurements.getByLabel('Reference name').fill('Fictional fitting');
+  await measurements.getByPlaceholder('Chest').fill('waist');
+  await measurements.getByPlaceholder('40').fill('36');
+  await measurements.getByRole('button', { name: 'Save and select' }).click();
+  await measurements.waitFor({ state: 'hidden' });
+  assert.deepEqual(measurementRequests[0].measurementData, { waist: '36' });
+  assert.match(measurementRequests[0].customerId, /0005$/);
+  assert.match(measurementRequests[0].itemTypeId, /0006$/);
+  await page.getByText(/Measurements linked · Fictional fitting/).waitFor();
   assert.equal(await page.getByRole('radio', { name: 'Trouser production' }).isChecked(), true);
   assert.equal(await label('Quantity').inputValue(), '1');
   await button('Increase quantity').click();
@@ -92,9 +121,13 @@ try {
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aHwoAAAAASUVORK5CYII=', 'base64');
   await imageInput.setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: png });
   await text('reference.png').waitFor();
-  await label('Fit reference').selectOption({ index: 1 });
-  assert.match(await label('Fit reference').inputValue(), /^customer:/);
+  assert.match(await label('Fit reference').inputValue(), /^customer:.*0071$/);
   await button('Add another garment').click();
+  const firstGarment = page.locator('details').filter({ has: page.locator('summary').getByText('Fictional trousers', { exact: true }) }).first();
+  assert.equal(await firstGarment.evaluate(element => element.open), false);
+  await firstGarment.locator(':scope > summary').getByText('Fictional trousers', { exact: true }).click();
+  assert.equal(await firstGarment.evaluate(element => element.open), true);
+  await firstGarment.locator(':scope > summary').getByText('Fictional trousers', { exact: true }).click();
   await label('Garment name 2').fill('offline');
   await page.getByRole('status').getByText(/Shopify catalogue is unavailable/).waitFor();
   await label('Garment name 2').fill('PT-SHIRT-M');
@@ -105,8 +138,9 @@ try {
   assert.equal(await label('Unit price').nth(1).inputValue(), '750.00');
   await button('Continue to delivery').click();
   await page.getByRole('alert').getByText('Choose a garment type.').waitFor();
-  await choose('Garment type', 'Shirt', 1);
-  await choose('Workflow', 'Express shirt', 1);
+  await choose('Garment type', 'Shirt');
+  await choose('Workflow', 'Express shirt');
+  await choose('Size (optional)', 'M');
   await label('Unit price').nth(1).fill('500');
   await button('Continue to delivery').click();
 
@@ -120,6 +154,7 @@ try {
   await text('Fictional studio address').waitFor();
   await text('Hem to 38 inches').waitFor();
   await text('Fictional order note').waitFor();
+  await page.getByText(/Fictional pop-up · Ref/).waitFor();
   await summaryAmount('Total', '₹1,400.00').waitFor();
   assert.equal(await gstSettings.isChecked(), false);
   const gstBelowTotals = await gstSettings.evaluate((element) => {
@@ -153,7 +188,8 @@ try {
   assert.equal(await button('Record payment').getAttribute('aria-expanded'), 'false');
   await button('Record payment').click();
   await page.waitForFunction(() => document.activeElement?.id === 'initialPaymentAmount');
-  assert.equal(await label('Amount received').inputValue(), '');
+  assert.equal(await label('Amount received').inputValue(), '1652.00');
+  assert.equal(await label('Payment date').isVisible(), true);
   assert.equal(await label('Payment reference').isVisible(), false);
   await button('Use full amount').click();
   await summaryAmount('Balance', '₹0.00').waitFor();
@@ -162,7 +198,8 @@ try {
   await summaryAmount('Balance', '₹1,652.00').waitFor();
   assert.equal(await label('Amount received').isVisible(), false);
   await button('Record payment').click();
-  assert.equal(await label('Amount received').inputValue(), '');
+  assert.equal(await label('Amount received').inputValue(), '1652.00');
+  await label('Amount received').clear();
   await button('Create order').click();
   await page.getByRole('alert').getByText(/Amount received/).waitFor();
   await label('Amount received').fill('0');
@@ -175,11 +212,12 @@ try {
   await button('Create order').click();
   await text('The payment cannot exceed the order total.').waitFor();
   await label('Amount received').fill('600');
-  await label('Payment method (optional)').selectOption({ label: 'UPI' });
-  await summary('Payment date, reference and notes').click();
+  await choose('Payment method (optional)', 'UPI');
+  await summary('Payment reference and notes').click();
   await label('Payment reference').fill('Fictional receipt reference');
   await summaryAmount('Balance', '₹1,052.00').waitFor();
   await button('Change garments').click();
+  await firstGarment.locator(':scope > summary').getByText('Fictional trousers', { exact: true }).click();
   assert.equal(await label('Customization').first().inputValue(), 'Hem to 38 inches');
   assert.equal(await page.getByRole('radio', { name: 'Express shirt' }).isChecked(), true);
   assert.match(await label('Fit reference').first().inputValue(), /^customer:/);
@@ -192,7 +230,7 @@ try {
   await summaryAmount('Balance', '₹1,052.00').waitFor();
   await text('Fictional server validation error').waitFor();
   await text('Hem to 38 inches').waitFor();
-  await page.getByRole('complementary', { name: 'Order summary' }).getByText(/Fictional buyer.*· 2 garment lines/).waitFor();
+  await page.getByRole('complementary', { name: 'Order summary' }).getByText('2 items', { exact: true }).waitFor();
   await summaryAmount('Total', '₹1,652.00').waitFor();
   assert.equal(await label('Amount received').inputValue(), '600');
   await button('Change customer').click();
@@ -203,7 +241,8 @@ try {
   const manual = new FormData();
   for (const [key, value] of JSON.parse(await receipt.textContent())) manual.append(key, value);
   assert.equal(manual.get('referenceOrderId'), 'FIXTURE-101');
-  assert.equal(manual.get('source'), 'whatsapp');
+  assert.equal(manual.get('source'), 'other');
+  assert.equal(manual.get('sourceOther'), 'Fictional pop-up');
   assert.equal(manual.get('orderDate'), '2026-11-30');
   assert.equal(manual.get('notes'), 'Fictional order note');
   assert.equal(manual.get('deliveryType'), 'courier');
@@ -212,6 +251,8 @@ try {
   assert.equal(manual.get('initialPaymentReference'), 'Fictional receipt reference');
   assert.equal(manual.get('orderGstRate'), '18');
   const [pants, shirt] = manual.getAll('itemRowId');
+  assert.equal(manual.get('garmentSize_' + pants), '2XL');
+  assert.equal(manual.get('garmentSize_' + shirt), 'M');
   assert.equal(manual.get('itemDescription_' + pants), 'Hem to 38 inches');
   assert.match(manual.get('fitReference_' + pants), /^customer:/);
   assert.match(manual.get('workflowId_' + shirt), /0021$/);
@@ -245,8 +286,8 @@ try {
   await button('Record payment').click();
   await button('Use full amount').click();
   await summaryAmount('Balance', '₹0.00').waitFor();
-  await label('Payment method (optional)').selectOption({ label: 'UPI' });
-  await summary('Payment date, reference and notes').click();
+  await choose('Payment method (optional)', 'UPI');
+  await summary('Payment reference and notes').click();
   await label('Payment reference').fill('Removed payment reference');
   await label('Payment notes').fill('Removed payment note');
   await noOverflow();
@@ -272,6 +313,8 @@ try {
 
   await openSimpleOrder();
   await button('Record payment').click();
+  assert.equal(await label('Amount received').inputValue(), '500.00');
+  await label('Amount received').clear();
   await button('Create order').click();
   const amountError = page.getByRole('alert').getByText(/Amount received/);
   await amountError.waitFor();
@@ -355,12 +398,17 @@ try {
   await text('Production needs review').waitFor();
   assert.equal(await start.isDisabled(), true);
   await noOverflow();
-  await page.goto(origin + '/packing-slip');
-  await page.getByRole('heading', { name: 'Packing slip', level: 1, exact: true }).waitFor();
+  await open('/packing-slip?sheet=1', 'Fictional order details');
+  await button('Packing slip').click();
+  const slipSheet = page.getByRole('dialog', { name: 'Packing slip' });
+  await slipSheet.waitFor();
+  assert.equal(new URL(page.url()).search, '?sheet=1');
+  assert.ok((await slipSheet.boundingBox()).x < 25);
   const paper = page.locator('[data-packing-paper]');
   await paper.getByText('PT-TEST-001', { exact: true }).waitFor();
   await paper.getByText('3 items', { exact: true }).waitFor();
-  assert.equal(await paper.getByText(/₹|Payment|Notes/).count(), 0);
+  await paper.getByText(/Thank you for shopping/).waitFor();
+  assert.equal(await paper.getByText(/₹|Payment|Notes|SKU/).count(), 0);
   const downloadPromise = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Download PDF' }).click();
   const download = await downloadPromise;
@@ -375,6 +423,9 @@ try {
   await page.emulateMedia({ media: 'print' });
   assert.equal(await button('Print').isVisible(), false);
   await paper.getByText('3 items', { exact: true }).waitFor();
+  await page.emulateMedia({ media: 'screen' });
+  await page.keyboard.press('Escape');
+  await slipSheet.waitFor({ state: 'hidden' });
   console.log('PASS packing slip HTML, customer-safe fields, single- and multi-page PDF downloads, and isolated print view');
   assert.deepEqual(errors, []);
   console.log('PASS ready Shopify one-click, exact retry recovery, stale source rejection and owner review hold');

@@ -11,6 +11,7 @@ import { requireTenantContext } from "@/lib/tenant/context";
 import { createWorkflowInstanceForOrderItem } from "@/features/production/instances";
 import { allocateOrderDiscount, calculateOrderTotals, discountAmount as resolveDiscount, readDiscount, validDiscount } from "@/features/orders/totals";
 import { orderReferenceImages, referenceImagesError } from "@/features/orders/reference-images";
+import { garmentSizes } from "./garment-sizes";
 import type { DeliveryType, GstTreatment, Json, OrderSource, PaymentStatus } from "@/types/database";
 
 export type FormActionState = {
@@ -44,6 +45,7 @@ class InvalidOrderInput extends Error {}
 const createOrderSchema = z.object({
   referenceOrderId: optionalText,
   source: orderSourceSchema,
+  sourceOther: z.string().trim().max(120),
   customerId: z.string().uuid("Select a customer from the search results before creating the order."),
   orderDate: z.string().min(1),
   promisedDeliveryDate: optionalText,
@@ -60,6 +62,7 @@ const createOrderSchema = z.object({
       itemTypeId: z.string().uuid(),
       customerMeasurementId: z.string().uuid().nullable(),
       standardSizeId: z.string().uuid().nullable(),
+      garmentSize: z.enum(garmentSizes).nullable(),
       name: z.string().trim().min(1),
       description: z.string().nullable(),
       color: z.string().nullable(),
@@ -87,6 +90,7 @@ const updateOrderDetailsSchema = z.object({
   orderId: z.string().uuid(),
   referenceOrderId: optionalText,
   source: orderSourceSchema,
+  sourceOther: z.string().trim().max(120).optional(),
   orderDate: z.string().min(1, "Order date is required."),
   promisedDeliveryDate: optionalText,
   deliveryType: deliveryTypeSchema,
@@ -227,6 +231,7 @@ function parseItems(formData: FormData, creation = false) {
       itemTypeId,
       customerMeasurementId,
       standardSizeId,
+      garmentSize: creation ? formData.get(`garmentSize_${index}`) || null : null,
       name,
       description: String(formData.get(`itemDescription_${index}`) ?? "").trim() || null,
       color: String(formData.get(`itemColor_${index}`) ?? "").trim() || null,
@@ -298,6 +303,7 @@ export async function createOrderAction(formData: FormData) {
   const parsed = createOrderSchema.parse({
     referenceOrderId: formData.get("referenceOrderId") ?? "",
     source: formData.get("source") || "walk_in",
+    sourceOther: formData.get("source") === "other" ? formData.get("sourceOther") ?? "" : "",
     customerId: formData.get("customerId"),
     orderDate: formData.get("orderDate"),
     promisedDeliveryDate: formData.get("promisedDeliveryDate") ?? "",
@@ -309,6 +315,8 @@ export async function createOrderAction(formData: FormData) {
     initialPaymentAmount: formData.get("initialPaymentAmount") || 0,
     items: parseItems(formData, true)
   });
+  if (parsed.source === "other" && !parsed.sourceOther)
+    throw new InvalidOrderInput("Enter the order source for Other.");
   if (new Set(parsed.items.map((item) => item.rowId)).size !== parsed.items.length)
     throw new InvalidOrderInput("Remove the duplicate garment row and try again.");
   const imagesByRow = new Map(parsed.items.map((item) => [item.rowId, orderReferenceImages(formData, item.rowId)]));
@@ -341,6 +349,10 @@ export async function createOrderAction(formData: FormData) {
   }
 
   const supabase = createSupabaseServiceRoleClient();
+  if (parsed.items.some((item) => item.garmentSize)) {
+    const sizes = await supabase.from("order_items").select("garment_size").eq("tenant_id", context.tenant.id).limit(1);
+    if (sizes.error) throw new InvalidOrderInput("Garment sizes require the order details database update.");
+  }
   const catalogueIds = [...new Set(parsed.items.flatMap((item) => item.catalogueId ? [item.catalogueId] : []))];
   if (catalogueIds.length > 50) throw new InvalidOrderInput("Use up to 50 distinct Shopify variants per order.");
   const catalogue = catalogueIds.length ? await (async () => {
@@ -504,6 +516,7 @@ export async function createOrderAction(formData: FormData) {
       tenant_id: context.tenant.id,
       reference_order_id: parsed.referenceOrderId,
       source: parsed.source as OrderSource,
+      ...(parsed.sourceOther ? { source_other: parsed.sourceOther } : {}),
       customer_id: parsed.customerId,
       order_date: parsed.orderDate,
       promised_delivery_date: parsed.promisedDeliveryDate,
@@ -543,6 +556,7 @@ export async function createOrderAction(formData: FormData) {
         return {
           ...(id ? { id } : {}),
           ...(snapshot ? { catalogue_snapshot: snapshot } : {}),
+          ...(item.garmentSize ? { garment_size: item.garmentSize } : {}),
           tenant_id: context.tenant.id,
           order_id: order.id,
           item_type_id: item.itemTypeId,
@@ -729,6 +743,7 @@ export async function updateOrderDetailsAction(formData: FormData) {
     orderId: formData.get("orderId"),
     referenceOrderId: formData.get("referenceOrderId"),
     source: formData.get("source") || "walk_in",
+    sourceOther: formData.get("sourceOther") ?? undefined,
     orderDate: formData.get("orderDate"),
     promisedDeliveryDate: formData.get("promisedDeliveryDate"),
     deliveryType: formData.get("deliveryType") || "store_pickup",
@@ -739,7 +754,7 @@ export async function updateOrderDetailsAction(formData: FormData) {
   const supabase = createSupabaseServiceRoleClient();
   const { data: order, error: orderError } = await supabase
     .from("local_operational_orders")
-    .select("id, tracking_token")
+    .select("*")
     .eq("tenant_id", context.tenant.id)
     .eq("id", parsed.orderId)
     .is("deleted_at", null)
@@ -758,6 +773,8 @@ export async function updateOrderDetailsAction(formData: FormData) {
     .update({
       reference_order_id: parsed.referenceOrderId,
       source: parsed.source as OrderSource,
+      ...(parsed.source === "other" && parsed.sourceOther ? { source_other: parsed.sourceOther }
+        : order.source_other && (parsed.source !== "other" || parsed.sourceOther === "") ? { source_other: null } : {}),
       order_date: parsed.orderDate,
       promised_delivery_date: parsed.promisedDeliveryDate,
       delivery_type: parsed.deliveryType as DeliveryType,

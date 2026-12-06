@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import type { ReactNode } from "react";
 import { PageHeader } from "@/components/layout/page-header";
 import { ShopifyImagePreview } from "@/components/orders/shopify-image-preview";
+import { PackingSlipSheet } from "@/components/orders/packing-slip-sheet";
 
 const unavailable = { expired: "Test source retention has expired.", partial: "Order details are still being fetched from Shopify.",
   unavailable: "Source details are unavailable. Ask an administrator to check the connection." };
@@ -44,7 +45,7 @@ export function ShopifyImportedOrder({ order, embedded=false, setup }: { order: 
   return <div className="min-w-0 space-y-5">
     {!embedded&&<PageHeader title={order.availability === "available" ? `Shopify order ${order.sourceNumber}` : order.number} description={order.availability === "available" ? `${order.number} · Imported from Shopify` : "Imported from Shopify"}
       actions={<>
-        <Button asChild variant="outline"><Link href={`/orders/${order.id}/packing-slip`}>Packing slip</Link></Button>
+        <PackingSlipSheet orderId={order.id} />
         <Button asChild variant="outline"><Link href="/orders">Back to orders</Link></Button>
       </>}/>}
     {order.availability !== "available" ? <p role="status">{unavailable[order.availability]}</p> : <>
