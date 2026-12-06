@@ -91,6 +91,26 @@ function field(html, label) {
   return html.match(new RegExp(`${label}</p>\\s*<p[^>]*>([^<]*)</p>`))?.[1];
 }
 
+test("public tracking shows order delivery details without repeating schedules or delivery modes on items", async () => {
+  const { default: Page } = load("../src/app/(public)/track/[trackingToken]/page.tsx", {
+    ...imports,
+    "@/features/tracking/queries": { getPublicTrackingPageData: async () => ({
+      tenant: { store_name: "Fixture boutique", logo_url: null, brand_color: null },
+      order: { order_number: "TEST-ONLY", order_date: "2026-12-06", promised_delivery_date: "2026-12-17", delivery_type: "self_delivery", order_status: "in_progress" },
+      items: [
+        { id: "shirt", item_type_id: "shirt", name: "Fixture shirt", quantity: 2, item_status: "not_started", expected_completion_date: "2026-12-09", delivery_type_override: "courier" },
+        { id: "pants", item_type_id: "pants", name: "Fixture pants", quantity: 1, item_status: "in_progress", expected_completion_date: null, delivery_type_override: null },
+      ],
+      customerStatuses: [], itemTypes: [{ id: "shirt", name: "Shirt" }],
+    }) },
+  });
+  const html = renderToStaticMarkup(await Page({ params: Promise.resolve({ trackingToken: "fixture-only" }) }));
+  assert.match(html, /Expected delivery<\/p>\s*<p[^>]*>17 Dec 2026/);
+  assert.match(html, /Delivery type<\/p>\s*<p[^>]*>self delivery/);
+  assert.match(html, /Fixture shirt.*Shirt · Qty 2.*Not Started/);
+  assert.doesNotMatch(html, /09 Dec 2026|Expected Not set|Delivery courier|Delivery self delivery/);
+});
+
 test("ready/in-progress/paused/blocked final stages do not announce delivery on local or Shopify orders", async () => {
   for (const source of ["walk_in", "shopify"]) {
     for (const stageStatus of ["ready_to_start", "in_progress", "paused", "blocked"]) {

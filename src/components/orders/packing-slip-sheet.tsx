@@ -36,7 +36,7 @@ export function PackingSlipSheet({ orderId, dataHref = `/orders/${orderId}/packi
   dataHref?: string;
   downloadHref?: string;
 }) {
-  return <Dialog title="Packing slip" placement="side" side="left" className="max-w-3xl"
+  return <Dialog title="Packing slip" placement="side" className="max-w-3xl"
     confirmClose={() => true}
     trigger={<span className="inline-flex min-h-10 items-center rounded-md border bg-background px-3 text-sm font-medium hover:bg-accent">Packing slip</span>}>
     <PackingSlipContent dataHref={dataHref} downloadHref={downloadHref} />

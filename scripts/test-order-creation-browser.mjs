@@ -403,7 +403,8 @@ try {
   const slipSheet = page.getByRole('dialog', { name: 'Packing slip' });
   await slipSheet.waitFor();
   assert.equal(new URL(page.url()).search, '?sheet=1');
-  assert.ok((await slipSheet.boundingBox()).x < 25);
+  const sheetBounds = await slipSheet.boundingBox();
+  assert.ok(sheetBounds.x > 25 && page.viewportSize().width - sheetBounds.x - sheetBounds.width < 25);
   const paper = page.locator('[data-packing-paper]');
   await paper.getByText('PT-TEST-001', { exact: true }).waitFor();
   await paper.getByText('3 items', { exact: true }).waitFor();

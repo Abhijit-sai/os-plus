@@ -39,7 +39,7 @@ export async function getPublicTrackingPageData(trackingToken: string) {
     supabase
       .from("order_items")
       .select(
-        "id, item_type_id, name, quantity, expected_completion_date, delivery_type_override, item_status, customer_status_id, final_photo_url, is_customer_visible"
+        "id, item_type_id, name, quantity, item_status, customer_status_id, final_photo_url, is_customer_visible"
       )
       .eq("tenant_id", order.tenant_id)
       .eq("order_id", order.id)

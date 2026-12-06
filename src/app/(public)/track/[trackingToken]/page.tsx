@@ -125,12 +125,6 @@ export default async function TrackingPage({
                       {customerStatus ?? titleCase(item.item_status)}
                     </span>
                   </div>
-                  <div className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-                    <p className="text-muted-foreground">Expected {formatDate(item.expected_completion_date)}</p>
-                    <p className="text-muted-foreground">
-                      Delivery {item.delivery_type_override ? formatStatus(item.delivery_type_override) : formatStatus(order.delivery_type)}
-                    </p>
-                  </div>
                   {item.final_photo_url ? (
                     <div className="mt-3 overflow-hidden rounded-md border">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
