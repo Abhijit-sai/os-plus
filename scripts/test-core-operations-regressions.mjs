@@ -79,7 +79,7 @@ test('main dashboard exposes delivered products and finished production awaiting
  assert.doesNotMatch(renderToStaticMarkup(await Page({searchParams:Promise.resolve({})})),/Fixture leaderboard/);
 });
 const ids={tenant:'10000000-0000-4000-8000-000000000001',customer:'10000000-0000-4000-8000-000000000002',type:'10000000-0000-4000-8000-000000000003',workflow:'10000000-0000-4000-8000-000000000004',order:'10000000-0000-4000-8000-000000000005',upi:'10000000-0000-4000-8000-000000000006',foreignMode:'10000000-0000-4000-8000-000000000007'};
-function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=false, failUpload=false}={}){
+function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=false, failUpload=false, workflowItemType=ids.type, disabledConfig=null}={}){
  const writes=[],reads=[],workflowItems=[],cachePaths=[],uploads=[];
  class Query{
   constructor(table){this.table=table;this.operation='read';}
@@ -99,6 +99,9 @@ function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=fa
    reads.push(this.table);
    if(this.columns==='catalogue_snapshot'&&missingColumn)return {data:null,error:{message:'column unavailable'}};
    if(this.table==='payment_modes')return {data:this.id===ids.upi?{id:ids.upi}:null,error:null};
+   if(this.table===disabledConfig)return {data:[],error:null};
+   if(this.table==='workflow_stages')return {data:[{workflow_id:ids.workflow}],error:null};
+   if(this.table==='workflows')return {data:[{id:ids.workflow,item_type_id:workflowItemType}],error:null};
    const id={customers:ids.customer,item_types:ids.type,workflows:ids.workflow}[this.table];
    return {data:single?{id}:[{id}],error:null};
   }
@@ -110,7 +113,17 @@ function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=fa
   crypto:{randomBytes,randomUUID},'next/cache':{revalidatePath:path=>cachePaths.push(path)},
   'next/navigation':{redirect(path){const e=Error('redirect');e.digest='NEXT_REDIRECT';e.path=path;throw e;},unstable_rethrow(e){if(e?.digest==='NEXT_REDIRECT')throw e;}},
   zod:{z},'@/lib/permissions/roles':permissions,
-  '@/lib/supabase/server':{createSupabaseServiceRoleClient:()=>({from:table=>new Query(table)})},
+  '@/lib/supabase/server':{createSupabaseServiceRoleClient:()=>({from:table=>new Query(table),async rpc(name,args){
+   assert.equal(name,'record_order_payment');
+   const order=writes.find(write=>write.table==='orders').value;
+   assert.equal(order.amount_paid,0);
+   assert.equal(order.payment_status,'unpaid');
+   if(failTable==='order_payments')return {error:{message:'PRIVATE_DATABASE_DETAIL_FIXTURE'}};
+   writes.push({table:'order_payments',value:Object.fromEntries(Object.entries(args).map(([key,value])=>[key.slice(2),value]))});
+   order.amount_paid=args.p_amount;
+   order.payment_status=args.p_amount===order.total_amount?'paid':'partially_paid';
+   return {error:null};
+  }})},
   '@/lib/tenant/context':{requireTenantContext:async()=>({tenant:{id:ids.tenant},membership:{role,clerk_user_id:'fixture-operator'}})},
   '@/features/production/instances':{createWorkflowInstanceForOrderItem:async(item)=>{workflowItems.push(item.id);return 'fixture-instance';}},
   '@/features/orders/totals':load('src/features/orders/totals.ts',{}),
@@ -349,12 +362,33 @@ test('new orders invalidate the production and main-dashboard views as well as t
  for(const path of ['/orders','/production','/dashboard'])assert.ok(h.cachePaths.includes(path),`Missing invalidation for ${path}`);
 });
 test('uncertain or partial order saves require reconciliation and never expose database details',async()=>{
- for(const table of ['orders','order_items','order_payments']){
+ for(const table of ['orders','order_items']){
   const h=orderHarness('manager',table);
-  const form=table==='order_payments'?orderForm():formWithoutPayment();
-  if(table==='order_payments')form.set('initialPaymentAmount','25');
-  const state=await h.actions.createOrderFormAction(emptyOrderState,form);
+  const state=await h.actions.createOrderFormAction(emptyOrderState,formWithoutPayment());
   assert.equal(state.ok,false);assert.equal(state.reviewOrders,true);assert.match(state.message,/check the order list/i);assert.ok(!state.message.includes('PRIVATE_DATABASE_DETAIL_FIXTURE'));
+ }
+});
+
+test('a failed initial payment leaves an unpaid order and takes staff to payment history for review',async()=>{
+ const h=orderHarness('manager','order_payments');
+ const form=formWithoutPayment(); form.set('initialPaymentAmount','25');
+ await assert.rejects(()=>h.actions.createOrderFormAction(emptyOrderState,form),error=>
+  error.digest==='NEXT_REDIRECT'&&error.path===`/orders/${ids.order}?paymentSave=review`);
+ assert.deepEqual(h.writes.map(write=>write.table),['orders','order_items']);
+ assert.equal(h.writes[0].value.payment_status,'unpaid');
+ assert.ok(h.cachePaths.includes('/finance'));
+});
+
+test('order creation rejects invalid dates, oversized quantities and unavailable or mismatched workflow configuration before writing',async()=>{
+ for(const [field,value] of [['orderDate','2026-02-30'],['promisedDeliveryDate','2026-02-30'],['expectedCompletionDate_row_1','2026-02-30'],['itemQuantity_row_1','2147483648'],['itemUnitPrice_row_1','0.001']]){
+  const h=orderHarness(); const form=formWithoutPayment(); form.set(field,value);
+  const state=await h.actions.createOrderFormAction(emptyOrderState,form);
+  assert.equal(state.reviewOrders,false); assert.equal(state.ok,false); assert.equal(h.writes.length,0);
+ }
+ for(const setup of [{workflowItemType:ids.foreignMode},{disabledConfig:'item_types'},{disabledConfig:'workflows'},{disabledConfig:'workflow_stages'}]){
+  const h=orderHarness('manager',null,setup);
+  const state=await h.actions.createOrderFormAction(emptyOrderState,formWithoutPayment());
+  assert.equal(state.reviewOrders,false); assert.match(state.message,/garment type|workflow/); assert.equal(h.writes.length,0);
  }
 });
 

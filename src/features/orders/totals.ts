@@ -70,5 +70,5 @@ export function calculateOrderTotals({
   }
 
   const amountPaid = Math.min(payment, totalAmount);
-  return { subtotal, itemDiscount, orderDiscount, discountAmount, totalAmount, taxableAmount, gstAmount, amountPaid, balance: roundMoney(totalAmount - amountPaid) };
+  return { subtotal, discountAmount, totalAmount, taxableAmount, gstAmount, amountPaid, balance: roundMoney(totalAmount - amountPaid) };
 }

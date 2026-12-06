@@ -75,13 +75,24 @@ function readSummary(form: HTMLFormElement, data = new FormData(form)) {
     };
   }).filter((item) => item.name || item.garmentType || item.workflow);
   const subtotalAfterItems = items.reduce((total, item) => total + item.quantity * item.unitPrice - item.discountAmount, 0);
-  const orderDiscount = readDiscount(data, "orderDiscount");
+  const orderDiscountInput = readDiscount(data, "orderDiscount");
+  const orderDiscount = discountAmount(subtotalAfterItems, orderDiscountInput.value, orderDiscountInput.mode);
 
-  const payment = Number(value("initialPaymentAmount"));
+  const fullPayment = form.querySelector<HTMLInputElement>("#initialPaymentAmount")?.dataset.paymentFull === "true";
+  const enteredPayment = Number(value("initialPaymentAmount"));
+  const totals = calculateOrderTotals({
+    items,
+    orderDiscount,
+    gstRate: Number(value("orderGstRate")),
+    gstTreatment: (value("orderGstTreatment") || "not_applicable") as GstTreatment,
+    payment: enteredPayment,
+  });
   return {
     items,
+    itemDiscount: items.reduce((sum, item) => sum + item.discountAmount, 0),
+    orderDiscount,
     itemCount: items.reduce((sum, item) => sum + (Number.isFinite(item.quantity) ? item.quantity : 0), 0),
-    payment,
+    payment: fullPayment ? totals.totalAmount : enteredPayment,
     customer: value("customerId") ? customer?.value : undefined,
     reference: value("referenceOrderId"),
     source: value("source") === "other" ? value("sourceOther") || "Other" : selectedLabel(form, "source"),
@@ -90,13 +101,7 @@ function readSummary(form: HTMLFormElement, data = new FormData(form)) {
     address: value("deliveryAddress"),
     promisedDate: value("promisedDeliveryDate"),
     notes: value("notes"),
-    totals: calculateOrderTotals({
-      items,
-      orderDiscount: discountAmount(subtotalAfterItems, orderDiscount.value, orderDiscount.mode),
-      gstRate: Number(value("orderGstRate")),
-      gstTreatment: (value("orderGstTreatment") || "not_applicable") as GstTreatment,
-      payment,
-    }),
+    totals: fullPayment ? { ...totals, amountPaid: totals.totalAmount, balance: 0 } : totals,
   };
 }
 
@@ -146,7 +151,7 @@ export function CreateOrderForm({
   const [furthestStep, setFurthestStep] = useState(0);
   const [returnToReview, setReturnToReview] = useState(false);
   const [recordPayment, setRecordPayment] = useState(false);
-  const [paymentAmount, setPaymentAmount] = useState("");
+  const [paymentAmount, setPaymentAmount] = useState<string | null>(null);
   const [source, setSource] = useState("walk_in");
   const [deliveryType, setDeliveryType] = useState("store_pickup");
   const [summary, setSummary] = useState<ReturnType<typeof readSummary>>();
@@ -262,7 +267,7 @@ export function CreateOrderForm({
     if (through === 3) {
       const current = readSummary(form, data);
       const discount = readDiscount(data, "orderDiscount");
-      if (!validDiscount(current.totals.subtotal - current.totals.itemDiscount, discount.value, discount.mode))
+      if (!validDiscount(current.totals.subtotal - current.itemDiscount, discount.value, discount.mode))
         return fail(3, control("orderDiscountValue"), "Order discount cannot exceed the subtotal after item discounts.");
       if (current.payment > current.totals.totalAmount) {
         return fail(3, control("initialPaymentAmount"), "The payment cannot exceed the order total.");
@@ -291,8 +296,10 @@ export function CreateOrderForm({
           return;
         }
         const data = new FormData(form);
+        const reviewed = readSummary(form, data);
+        if (recordPayment && paymentAmount === null) data.set("initialPaymentAmount", reviewed.payment.toFixed(2));
         setValidationError("");
-        setSummary(readSummary(form, data));
+        setSummary(reviewed);
         submitting.current = true;
         startTransition(() => formAction(data));
       }}
@@ -422,11 +429,10 @@ export function CreateOrderForm({
                     onClick={() => {
                       setRecordPayment(!recordPayment);
                       if (recordPayment) {
-                        setPaymentAmount("");
+                        setPaymentAmount(null);
                         setValidationError("");
                       } else {
-                        const total = formRef.current ? readSummary(formRef.current).totals.totalAmount : 0;
-                        setPaymentAmount(total > 0 ? total.toFixed(2) : "");
+                        if (formRef.current) setSummary(readSummary(formRef.current));
                         requestAnimationFrame(() => paymentAmountRef.current?.focus());
                       }
                     }}
@@ -441,9 +447,12 @@ export function CreateOrderForm({
                       <div className="grid min-w-0 gap-2">
                         <Label htmlFor="initialPaymentAmount">Amount received</Label>
                         <div className="flex flex-wrap items-center gap-2">
-                          <Input ref={paymentAmountRef} id="initialPaymentAmount" name="initialPaymentAmount" className="min-h-11 w-28" type="number" min="0.01" step="0.01" value={paymentAmount} onChange={(event) => setPaymentAmount(event.target.value)} required />
+                          <Input ref={paymentAmountRef} id="initialPaymentAmount" name="initialPaymentAmount" className="min-h-11 w-28" type="number" min="0.01" step="0.01"
+                            data-payment-full={paymentAmount === null}
+                            value={paymentAmount ?? (summary?.totals.totalAmount ? summary.totals.totalAmount.toFixed(2) : "")}
+                            onChange={(event) => setPaymentAmount(event.target.value)} required />
                           {Boolean(summary?.totals.totalAmount) && <Button type="button" variant="link" className="min-h-11 px-0" onClick={() => {
-                            if (formRef.current) setPaymentAmount(readSummary(formRef.current).totals.totalAmount.toFixed(2));
+                            setPaymentAmount(null);
                           }}>Use full amount</Button>}
                         </div>
                       </div>
@@ -494,9 +503,9 @@ export function CreateOrderForm({
             {summary && (step === 3 || summary.items.length > 0) && (
               <dl className="space-y-2 text-sm tabular-nums">
                 <div className="flex justify-between gap-2"><dt>Subtotal</dt><dd>{money.format(summary.totals.subtotal)}</dd></div>
-                {summary.totals.itemDiscount > 0 && <div className="flex justify-between gap-2"><dt>Item discounts</dt><dd>−{money.format(summary.totals.itemDiscount)}</dd></div>}
+                {summary.itemDiscount > 0 && <div className="flex justify-between gap-2"><dt>Item discounts</dt><dd>−{money.format(summary.itemDiscount)}</dd></div>}
                 {step === 3 && <>
-                  {summary.totals.orderDiscount > 0 && <div className="flex justify-between gap-2"><dt>Order discount</dt><dd>−{money.format(summary.totals.orderDiscount)}</dd></div>}
+                  {summary.orderDiscount > 0 && <div className="flex justify-between gap-2"><dt>Order discount</dt><dd>−{money.format(summary.orderDiscount)}</dd></div>}
                   <div className="flex justify-between gap-2"><dt>GST</dt><dd>{money.format(summary.totals.gstAmount)}</dd></div>
                   <div className="flex justify-between gap-2 border-t pt-2 font-semibold"><dt>Total</dt><dd>{money.format(summary.totals.totalAmount)}</dd></div>
                   <div className="flex justify-between gap-2"><dt>{summary.payment > 0 ? "Payment to record" : "Paid"}</dt><dd className="shrink-0">{money.format(summary.totals.amountPaid)}</dd></div>

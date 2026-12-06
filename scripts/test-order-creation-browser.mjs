@@ -314,6 +314,14 @@ try {
   await openSimpleOrder();
   await button('Record payment').click();
   assert.equal(await label('Amount received').inputValue(), '500.00');
+  await gstSettings.check();
+  await summaryAmount('Total', '₹590.00').waitFor();
+  await summaryAmount('Balance', '₹0.00').waitFor();
+  assert.equal(await label('Amount received').inputValue(), '590.00');
+  await label('Amount received').fill('200');
+  await gstSettings.uncheck();
+  await summaryAmount('Balance', '₹300.00').waitFor();
+  assert.equal(await label('Amount received').inputValue(), '200');
   await label('Amount received').clear();
   await button('Create order').click();
   const amountError = page.getByRole('alert').getByText(/Amount received/);

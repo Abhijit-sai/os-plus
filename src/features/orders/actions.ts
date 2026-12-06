@@ -12,7 +12,7 @@ import { createWorkflowInstanceForOrderItem } from "@/features/production/instan
 import { allocateOrderDiscount, calculateOrderTotals, discountAmount as resolveDiscount, readDiscount, validDiscount } from "@/features/orders/totals";
 import { orderReferenceImages, referenceImagesError } from "@/features/orders/reference-images";
 import { garmentSizes } from "./garment-sizes";
-import type { DeliveryType, GstTreatment, Json, OrderSource, PaymentStatus } from "@/types/database";
+import type { DeliveryType, GstTreatment, Json, OrderSource } from "@/types/database";
 
 export type FormActionState = {
   ok: boolean;
@@ -31,6 +31,8 @@ const optionalText = z
 const orderSourceSchema = z.enum(["walk_in", "shopify_manual", "whatsapp", "other"]);
 const deliveryTypeSchema = z.enum(["store_pickup", "self_delivery", "courier"]);
 const gstTreatmentSchema = z.enum(["taxable_exclusive", "taxable_inclusive", "exempt_or_nil", "non_gst", "not_applicable"]);
+const maxOrderMoney = 9_999_999_999.99;
+const maxItemQuantity = 2_147_483_647;
 
 const initialPaymentDetailsSchema = z.object({
   initialPaymentModeId: optionalText.pipe(z.string().uuid().nullable()),
@@ -47,8 +49,8 @@ const createOrderSchema = z.object({
   source: orderSourceSchema,
   sourceOther: z.string().trim().max(120),
   customerId: z.string().uuid("Select a customer from the search results before creating the order."),
-  orderDate: z.string().min(1),
-  promisedDeliveryDate: optionalText,
+  orderDate: z.string().date(),
+  promisedDeliveryDate: optionalText.pipe(z.string().date().nullable()),
   deliveryType: deliveryTypeSchema,
   deliveryAddress: optionalText,
   orderGstTreatment: gstTreatmentSchema.default("not_applicable"),
@@ -66,11 +68,11 @@ const createOrderSchema = z.object({
       name: z.string().trim().min(1),
       description: z.string().nullable(),
       color: z.string().nullable(),
-      quantity: z.number().int().positive(),
-      unitPrice: z.number().min(0),
+      quantity: z.number().int().positive().max(maxItemQuantity),
+      unitPrice: z.number().min(0).max(maxOrderMoney).multipleOf(0.01),
       discountAmount: z.number().min(0),
       workflowId: z.string().uuid(),
-      expectedCompletionDate: z.string().nullable(),
+      expectedCompletionDate: z.string().date().nullable(),
       deliveryTypeOverride: deliveryTypeSchema.nullable(),
       notes: z.string().nullable()
     })
@@ -271,18 +273,6 @@ function parseFitReference(value: FormDataEntryValue | null) {
   };
 }
 
-function getPaymentStatus(totalAmount: number, amountPaid: number): PaymentStatus {
-  if (amountPaid <= 0) {
-    return "unpaid";
-  }
-
-  if (amountPaid >= totalAmount) {
-    return "paid";
-  }
-
-  return "partially_paid";
-}
-
 async function revalidateOrderSurfaces(orderId: string, trackingToken?: string | null) {
   revalidatePath("/orders");
   revalidatePath("/production");
@@ -344,6 +334,8 @@ export async function createOrderAction(formData: FormData) {
     gstTreatment: parsed.orderGstTreatment,
     payment: parsed.initialPaymentAmount,
   });
+  if (subtotal > maxOrderMoney || totalAmount > maxOrderMoney)
+    throw new InvalidOrderInput("The order total is too large. Review the garment quantities and prices.");
   if (parsed.initialPaymentAmount > totalAmount) {
     throw new InvalidInitialPayment("The payment cannot exceed the order total.");
   }
@@ -377,7 +369,7 @@ export async function createOrderAction(formData: FormData) {
     new Set(parsed.items.map((item) => item.standardSizeId).filter((standardSizeId): standardSizeId is string => Boolean(standardSizeId)))
   );
 
-  const [customer, itemTypes, workflows, paymentMode] = await Promise.all([
+  const [customer, itemTypes, workflows, activeStages, paymentMode] = await Promise.all([
     supabase
       .from("customers")
       .select("id")
@@ -390,12 +382,21 @@ export async function createOrderAction(formData: FormData) {
       .select("id")
       .eq("tenant_id", context.tenant.id)
       .in("id", itemTypeIds)
+      .eq("is_active", true)
       .is("deleted_at", null),
     supabase
       .from("workflows")
-      .select("id")
+      .select("id, item_type_id")
       .eq("tenant_id", context.tenant.id)
       .in("id", workflowIds)
+      .eq("is_active", true)
+      .is("deleted_at", null),
+    supabase
+      .from("workflow_stages")
+      .select("workflow_id")
+      .eq("tenant_id", context.tenant.id)
+      .in("workflow_id", workflowIds)
+      .eq("is_active", true)
       .is("deleted_at", null),
     payment?.initialPaymentModeId
       ? supabase
@@ -422,15 +423,23 @@ export async function createOrderAction(formData: FormData) {
   }
 
   if ((itemTypes.data ?? []).length !== itemTypeIds.length) {
-    throw new Error("One or more selected item types do not belong to this tenant.");
+    throw new InvalidOrderInput("Choose a currently available garment type for each item.");
   }
 
   if (workflows.error) {
     throw new Error(`Unable to validate workflows: ${workflows.error.message}`);
   }
 
-  if ((workflows.data ?? []).length !== workflowIds.length) {
-    throw new Error("One or more selected workflows do not belong to this tenant.");
+  if (activeStages.error) {
+    throw new Error("Unable to validate workflow stages.");
+  }
+  const workflowById = new Map((workflows.data ?? []).map((workflow) => [workflow.id, workflow]));
+  const workflowsWithStages = new Set((activeStages.data ?? []).map((stage) => stage.workflow_id));
+  for (const item of parsed.items) {
+    const workflow = workflowById.get(item.workflowId);
+    if (!workflow || (workflow.item_type_id && workflow.item_type_id !== item.itemTypeId) || !workflowsWithStages.has(item.workflowId)) {
+      throw new InvalidOrderInput(`Choose an active workflow with stages for ${item.name}.`);
+    }
   }
 
   if (paymentMode.error) {
@@ -508,8 +517,6 @@ export async function createOrderAction(formData: FormData) {
     }
   }
 
-  const paymentStatus = getPaymentStatus(totalAmount, amountPaid);
-
   const { data: order, error: orderError } = await supabase
     .from("orders")
     .insert({
@@ -529,8 +536,8 @@ export async function createOrderAction(formData: FormData) {
       taxable_amount: taxableAmount,
       gst_amount: gstAmount,
       total_amount: totalAmount,
-      amount_paid: amountPaid,
-      payment_status: paymentStatus,
+      amount_paid: 0,
+      payment_status: "unpaid",
       notes: parsed.notes,
       tracking_token: createTrackingToken(),
       created_by: context.membership.clerk_user_id,
@@ -588,21 +595,19 @@ export async function createOrderAction(formData: FormData) {
     await createWorkflowInstanceForOrderItem(orderItem, context.membership.clerk_user_id);
   }
 
+  let paymentNeedsReview = false;
   if (payment) {
-    const { error: paymentError } = await supabase.from("order_payments").insert({
-      tenant_id: context.tenant.id,
-      order_id: order.id,
-      amount: amountPaid,
-      payment_mode_id: payment.initialPaymentModeId,
-      payment_date: payment.initialPaymentDate ?? parsed.orderDate,
-      reference_number: payment.initialPaymentReference,
-      notes: payment.initialPaymentNotes,
-      created_by: context.membership.clerk_user_id
+    const { error: paymentError } = await supabase.rpc("record_order_payment", {
+      p_tenant_id: context.tenant.id,
+      p_order_id: order.id,
+      p_amount: amountPaid,
+      p_payment_mode_id: payment.initialPaymentModeId,
+      p_payment_date: payment.initialPaymentDate ?? parsed.orderDate,
+      p_reference_number: payment.initialPaymentReference,
+      p_notes: payment.initialPaymentNotes,
+      p_actor_id: context.membership.clerk_user_id,
     });
-
-    if (paymentError) {
-      throw new Error(`Order created, but payment creation failed: ${paymentError.message}`);
-    }
+    paymentNeedsReview = Boolean(paymentError);
   }
 
   let uploadFailed = false;
@@ -623,7 +628,11 @@ export async function createOrderAction(formData: FormData) {
     }
   }
   await revalidateOrderSurfaces(order.id);
-  redirect(`/orders/${order.id}${uploadFailed ? "?referenceUpload=partial" : ""}`);
+  revalidatePath("/finance");
+  const notices = new URLSearchParams();
+  if (paymentNeedsReview) notices.set("paymentSave", "review");
+  if (uploadFailed) notices.set("referenceUpload", "partial");
+  redirect(`/orders/${order.id}${notices.size ? `?${notices}` : ""}`);
 }
 
 /** Recoverable validation stays inline; ambiguous persistence must be reconciled before another create. */
@@ -644,6 +653,7 @@ export async function createOrderFormAction(
       const fields: Record<string, string> = {
         itemTypeId: "item type", workflowId: "workflow", name: "item name", quantity: "quantity",
         unitPrice: "unit price", discountAmount: "discount", orderDate: "order date",
+        promisedDeliveryDate: "promised delivery date", expectedCompletionDate: "expected completion date",
         orderGstRate: "GST rate", initialPaymentAmount: "initial payment",
         initialPaymentModeId: "payment method", initialPaymentDate: "payment date",
         initialPaymentReference: "payment reference", initialPaymentNotes: "payment notes",

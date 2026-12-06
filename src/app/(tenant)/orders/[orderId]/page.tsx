@@ -105,10 +105,10 @@ export default async function OrderDetailPage({
   params, searchParams
 }: {
   params: Promise<{ orderId: string }>;
-  searchParams?: Promise<{ referenceUpload?: string }>;
+  searchParams?: Promise<{ referenceUpload?: string; paymentSave?: string }>;
 }) {
   const { orderId } = await params;
-  const referenceUpload = (await searchParams)?.referenceUpload;
+  const { referenceUpload, paymentSave } = (await searchParams) ?? {};
   const [imported] = await getImportedShopifyOrders(orderId);
   if (imported) {
     const setup=imported.availability==="available"?await getShopifyManagerSetup(orderId):null;
@@ -373,6 +373,9 @@ export default async function OrderDetailPage({
       </header>
       {referenceUpload === "partial" && <p role="status" className="mt-4 rounded-md border p-3 text-sm">
         Order created. Some reference images could not be saved. Add any missing images under Item attachments.
+      </p>}
+      {paymentSave === "review" && <p role="alert" className="mt-4 rounded-md border p-3 text-sm">
+        Order created. The initial payment could not be confirmed. Check payment history before recording it again.
       </p>}
       {isShopify && shopifySummary?.held !== false ? <div role="alert" className="mt-5 rounded-md border border-destructive/30 p-4 text-sm">
         <p className="font-medium">Production is on hold for owner review</p>
