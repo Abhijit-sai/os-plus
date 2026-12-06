@@ -342,6 +342,17 @@ try {
   await page.getByRole('link', { name: 'Open the order list before trying again' }).waitFor();
   await summaryAmount('Balance', '₹500.00').waitFor();
   assert.equal(await receipt.count(), 0);
+  await openSimpleOrder('LOST-SAVE');
+  await button('Record payment').click();
+  await button('Create order').click();
+  await page.getByRole('alert').getByText(/The save could not be confirmed/).waitFor();
+  assert.equal(await label('Amount received').isDisabled(), true);
+  await button('Retry save').click();
+  await receipt.waitFor();
+  const recovered = Object.fromEntries(JSON.parse(await receipt.textContent()));
+  assert.match(recovered.requestId, /^[0-9a-f-]{36}$/);
+  assert.equal(recovered.referenceOrderId, 'LOST-SAVE');
+  assert.equal(recovered.initialPaymentAmount, '500.00');
   console.log('PASS untouched payment panel, full payment without a method, and preserved review after an uncertain response');
 
   await open('/manager?scenario=needs-workflow', 'Review order');

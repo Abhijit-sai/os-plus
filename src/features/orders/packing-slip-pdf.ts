@@ -1,14 +1,49 @@
 import "server-only";
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import PdfPrinter from "pdfmake";
 import fonts from "pdfmake/build/vfs_fonts";
-import type { Content, TableCell, TDocumentDefinitions } from "pdfmake/interfaces";
+import type { Content, ContentText, TableCell, TDocumentDefinitions, TFontDictionary } from "pdfmake/interfaces";
 import { readBoundedBody } from "@/integrations/shopify/bounded-body";
 import type { PackingLine, PackingSlip } from "./packing-slip";
 
 const ink = "#172026";
 const rule = "#cbd1d3";
 const font = (name: string) => Buffer.from(fonts[name], "base64");
+const graphemes = new Intl.Segmenter("en", { granularity: "grapheme" });
+const scriptFonts = [
+  ["telugu", /\p{Script=Telugu}/u], ["devanagari", /\p{Script=Devanagari}/u],
+  ["tamil", /\p{Script=Tamil}/u], ["kannada", /\p{Script=Kannada}/u],
+  ["malayalam", /\p{Script=Malayalam}/u], ["bengali", /\p{Script=Bengali}/u],
+  ["gujarati", /\p{Script=Gujarati}/u], ["gurmukhi", /\p{Script=Gurmukhi}/u], ["oriya", /\p{Script=Oriya}/u],
+] as const;
+
+function localizedText(value: string): string | ContentText[] {
+  if (!scriptFonts.some(([, script]) => script.test(value))) return value;
+  const parts: { font: string; text: string }[] = [];
+  for (const { segment } of graphemes.segment(value)) {
+    const family = scriptFonts.find(([, script]) => script.test(segment))?.[0] ?? "Roboto";
+    const previous = parts.at(-1);
+    if (previous?.font === family) previous.text += segment;
+    else parts.push({ font: family, text: segment });
+  }
+  return parts;
+}
+
+function printFonts(): TFontDictionary {
+  const faces: TFontDictionary = { Roboto: {
+    normal: font("Roboto-Regular.ttf"), bold: font("Roboto-Medium.ttf"),
+    italics: font("Roboto-Italic.ttf"), bolditalics: font("Roboto-MediumItalic.ttf"),
+  } };
+  for (const [script] of scriptFonts) {
+    const family = script === "gurmukhi" ? "noto-serif-gurmukhi" : `noto-sans-${script}`;
+    const face = (weight: number) => readFileSync(join(process.cwd(), "node_modules", "@fontsource",
+      family, "files", `${family}-${script}-${weight}-normal.woff`));
+    faces[script] = { normal: face(400), bold: face(600) };
+  }
+  return faces;
+}
 
 function formatOrderDate(value: string) {
   return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "UTC" }).format(new Date(value));
@@ -47,9 +82,9 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
   function makeDocument(withImages: boolean): TDocumentDefinitions {
     const content: Content[] = [
       { columns: [
-        { text: slip.store, bold: true, fontSize: 13 },
+        { text: localizedText(slip.store), bold: true, fontSize: 13 },
         { stack: [
-          { text: slip.reference || slip.number, fontSize: 17, bold: true },
+          { text: localizedText(slip.reference || slip.number), fontSize: 17, bold: true },
           ...(slip.reference ? [{ text: slip.number }] : []),
           ...(slip.date ? [{ text: formatOrderDate(slip.date) }] : []),
         ], alignment: "right" },
@@ -61,13 +96,13 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
       content.push({ text: group.label, bold: true, margin: [0, 10, 0, 5] });
       const addresses = [group.address, slip.billing].filter((address): address is NonNullable<typeof address> => Boolean(address));
       if (addresses.length) content.push({ columns: addresses.map((address) => ({ stack: [
-        { text: address.label, bold: true }, ...address.lines.map((text) => ({ text })),
+        { text: address.label, bold: true }, ...address.lines.map((text) => ({ text: localizedText(text) })),
       ] })), columnGap: 18, margin: [0, 0, 0, 10] });
       const row = (item: PackingLine): TableCell[] => {
         const image = withImages && item.image ? images.get(item.image) : undefined;
         return [
           { columns: [...(image ? [{ image, fit: [38, 38] as [number, number], width: 46 }] : []), { stack: [
-            { text: item.name, bold: true }, ...(item.variant ? [{ text: item.variant, margin: [0, 3, 0, 0] as [number, number, number, number] }] : []),
+            { text: localizedText(item.name), bold: true }, ...(item.variant ? [{ text: localizedText(item.variant), margin: [0, 3, 0, 0] as [number, number, number, number] }] : []),
           ] }] },
           { text: String(item.quantity), alignment: "right" },
         ];
@@ -80,7 +115,7 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
         layout: { vLineWidth: () => 0, hLineWidth: () => 0.5, hLineColor: () => rule, paddingTop: () => 7, paddingBottom: () => 7 },
       });
     }
-    if (slip.billing && !slip.groups.length) content.push({ text: slip.billing.lines.join("\n") });
+    if (slip.billing && !slip.groups.length) content.push({ text: localizedText(slip.billing.lines.join("\n")) });
     content.push({ text: `${slip.quantity} ${slip.quantity === 1 ? "item" : "items"}`, bold: true, margin: [0, 14, 0, 0] });
     return {
       pageSize: "A4", pageMargins: [36, 36, 36, 70],
@@ -91,19 +126,14 @@ export async function renderPackingSlipPdf(slip: PackingSlip) {
         margin: [36, 7, 36, 0], fontSize: 8,
         stack: [
           { canvas: [{ type: "line", x1: 0, x2: 523, y1: 0, y2: 0, lineColor: rule, lineWidth: 0.5 }] },
-          { columns: [{ text: `Thank you for shopping with ${slip.store}.`, bold: true }, { text: `${page} / ${pages}`, width: 38, alignment: "right" }], margin: [0, 5, 0, 2] },
-          ...(slip.storeAddress ? [{ text: slip.storeAddress.replace(/\s+/g, " ").slice(0, 220) }] : []),
+          { columns: [{ text: localizedText(`Thank you for shopping with ${slip.store}.`), bold: true }, { text: `${page} / ${pages}`, width: 38, alignment: "right" }], margin: [0, 5, 0, 2] },
+          ...(slip.storeAddress ? [{ text: localizedText(slip.storeAddress.replace(/\s+/g, " ").slice(0, 220)) }] : []),
         ],
       }),
     };
   }
 
-  const printer = new PdfPrinter({
-    Roboto: {
-      normal: font("Roboto-Regular.ttf"), bold: font("Roboto-Medium.ttf"),
-      italics: font("Roboto-Italic.ttf"), bolditalics: font("Roboto-MediumItalic.ttf"),
-    },
-  });
+  const printer = new PdfPrinter(printFonts());
   function render(withImages: boolean) {
     return new Promise<Buffer>((resolve, reject) => {
       const document = printer.createPdfKitDocument(makeDocument(withImages));

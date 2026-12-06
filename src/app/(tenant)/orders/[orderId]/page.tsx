@@ -105,10 +105,10 @@ export default async function OrderDetailPage({
   params, searchParams
 }: {
   params: Promise<{ orderId: string }>;
-  searchParams?: Promise<{ referenceUpload?: string; paymentSave?: string }>;
+  searchParams?: Promise<{ referenceUpload?: string }>;
 }) {
   const { orderId } = await params;
-  const { referenceUpload, paymentSave } = (await searchParams) ?? {};
+  const { referenceUpload } = (await searchParams) ?? {};
   const [imported] = await getImportedShopifyOrders(orderId);
   if (imported) {
     const setup=imported.availability==="available"?await getShopifyManagerSetup(orderId):null;
@@ -374,8 +374,8 @@ export default async function OrderDetailPage({
       {referenceUpload === "partial" && <p role="status" className="mt-4 rounded-md border p-3 text-sm">
         Order created. Some reference images could not be saved. Add any missing images under Item attachments.
       </p>}
-      {paymentSave === "review" && <p role="alert" className="mt-4 rounded-md border p-3 text-sm">
-        Order created. The initial payment could not be confirmed. Check payment history before recording it again.
+      {referenceUpload === "review" && <p role="status" className="mt-4 rounded-md border p-3 text-sm">
+        Order recovered. Check Item attachments and add any reference images that are missing.
       </p>}
       {isShopify && shopifySummary?.held !== false ? <div role="alert" className="mt-5 rounded-md border border-destructive/30 p-4 text-sm">
         <p className="font-medium">Production is on hold for owner review</p>
@@ -411,6 +411,7 @@ export default async function OrderDetailPage({
                   : workflowComplete ? "Completed" : effectiveItemStatus === "not_started" ? "Not started" : "No active stage";
                 const linkedMeasurement = item.customer_measurement_id ? customerMeasurementById.get(item.customer_measurement_id) : null;
                 const linkedStandardSize = item.standard_size_id ? standardSizeById.get(item.standard_size_id) : null;
+                const garmentSize = linkedStandardSize?.size_label ?? item.garment_size;
                 const fitReference = linkedStandardSize
                   ? `${linkedStandardSize.size_label} standard size`
                   : linkedMeasurement
@@ -447,7 +448,7 @@ export default async function OrderDetailPage({
                       {catalogue?.image && <CatalogueThumbnail image={catalogue.image} name="" />}
                       <div className="min-w-0 flex-1 space-y-1">
                         <h3 className="break-words text-base font-semibold sm:text-lg">{item.name} × {item.quantity}</h3>
-                        {item.garment_size && <p className="text-xs text-muted-foreground">Size {item.garment_size}</p>}
+                        {garmentSize && <p className="text-xs text-muted-foreground">Size {garmentSize}</p>}
                         {catalogue && <p className="break-words text-xs text-muted-foreground">
                           {['Shopify', catalogue.variant, catalogue.sku && `SKU ${catalogue.sku}`].filter(Boolean).join(' · ')}
                         </p>}

@@ -2747,6 +2747,10 @@ export type Database = {
         };
         Returns: Json;
       };
+      create_boutique_order: {
+        Args: { p_tenant_id: string; p_actor_id: string; p_request_id: string; p_request_hash: string; p_order: Json; p_items: Json; p_payment: Json };
+        Returns: Json;
+      };
       record_order_payment: {
         Args: {
           p_tenant_id: string;

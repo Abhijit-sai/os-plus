@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import { Check, Ellipsis, MessageCircle, Package, ShoppingBag, Store, Truck } from "lucide-react";
 import { useActionState, useEffect, useId, useRef, useState, startTransition, type ReactNode } from "react";
 
@@ -146,7 +147,14 @@ export function CreateOrderForm({
   paymentModes: { id: string; name: string }[];
   submitAction: (previous: CreateOrderFormState, data: FormData) => Promise<CreateOrderFormState>;
 }) {
-  const [state, formAction, pending] = useActionState(submitAction, initialState);
+  const [state, formAction, pending] = useActionState(async (previous: CreateOrderFormState, data: FormData) => {
+    try {
+      return await submitAction(previous, data);
+    } catch (error) {
+      unstable_rethrow(error);
+      return { ok: false, message: "The save could not be confirmed. Retry the same order to recover it safely.", reviewOrders: true, retryOrder: true };
+    }
+  }, initialState);
   const [step, setStep] = useState(0);
   const [furthestStep, setFurthestStep] = useState(0);
   const [returnToReview, setReturnToReview] = useState(false);
@@ -161,6 +169,7 @@ export function CreateOrderForm({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const focusTarget = useRef<FormControl | null>(null);
   const submitting = useRef(false);
+  const submittedOrder = useRef<FormData | null>(null);
   const actionId = useId();
   const paymentPanelId = useId();
   const actionFeedback = useActionFeedback();
@@ -182,7 +191,7 @@ export function CreateOrderForm({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         // Disabled fields are omitted from FormData while the order is saving.
-        if (!submitting.current) setSummary(readSummary(form));
+        if (!submitting.current && form.dataset.orderLocked !== "true") setSummary(readSummary(form));
       });
     };
     update();
@@ -283,6 +292,7 @@ export function CreateOrderForm({
       className="mx-auto max-w-6xl space-y-6"
       data-unsaved-guard="true"
       data-preserve-dirty-on-submit="true"
+      data-order-locked={state.reviewOrders}
       aria-busy={pending}
       onSubmit={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -298,6 +308,8 @@ export function CreateOrderForm({
         const data = new FormData(form);
         const reviewed = readSummary(form, data);
         if (recordPayment && paymentAmount === null) data.set("initialPaymentAmount", reviewed.payment.toFixed(2));
+        data.set("requestId", crypto.randomUUID());
+        submittedOrder.current = data;
         setValidationError("");
         setSummary(reviewed);
         submitting.current = true;
@@ -312,7 +324,7 @@ export function CreateOrderForm({
         </div>
         <h1 className="text-2xl font-semibold tracking-tight">Create order</h1>
       </header>
-      <fieldset disabled={pending} className="min-w-0 space-y-6">
+      <fieldset disabled={pending || state.reviewOrders} className="min-w-0 space-y-6">
         <nav aria-label="Order creation steps" className="border-b">
           <ol className="flex flex-wrap gap-x-4 gap-y-1 sm:gap-x-8">
             {steps.map((entry, index) => (
@@ -486,7 +498,7 @@ export function CreateOrderForm({
               <div role="alert" className="rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">
                 <p>{state.message}</p>
                 <p className="mt-1">Your entered details are still here.</p>
-                {state.reviewOrders && <Link className="mt-2 inline-block underline" href="/orders" target="_blank" rel="noopener noreferrer">Open the order list before trying again</Link>}
+                {state.reviewOrders && !state.retryOrder && <Link className="mt-2 inline-block underline" href="/orders" target="_blank" rel="noopener noreferrer">Open the order list before trying again</Link>}
               </div>
             )}
           </div>
@@ -530,6 +542,15 @@ export function CreateOrderForm({
           </Button>
         </div>
       </fieldset>
+      {state.retryOrder && <div className="flex flex-wrap items-center justify-end gap-3">
+        <Link className="text-sm underline underline-offset-4" href="/orders" target="_blank" rel="noopener noreferrer">Open orders</Link>
+        <Button type="button" disabled={pending} onClick={() => {
+          if (!submittedOrder.current || submitting.current) return;
+          const previous = submittedOrder.current;
+          submitting.current = true;
+          startTransition(() => formAction(previous));
+        }}>{pending ? "Checking order…" : "Retry save"}</Button>
+      </div>}
     </form>
   );
 }

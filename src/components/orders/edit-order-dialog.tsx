@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { garmentSizes } from "@/features/orders/garment-sizes";
 import { EditOrderSource } from "./edit-order-source";
 import type {
   CustomerMeasurement,
@@ -255,6 +256,15 @@ export function EditOrderDialog({
                       defaultValue={item.color ?? ""}
                       placeholder="Optional"
                     />
+                  </div>
+                  <div className="grid gap-2">
+                    <Label htmlFor={`edit-size-${item.id}`}>Garment size</Label>
+                    <select id={`edit-size-${item.id}`} name="garmentSize" defaultValue={item.garment_size ?? ""}
+                      className="h-10 rounded-md border bg-background px-3 text-sm">
+                      <option value="">Unspecified</option>
+                      {garmentSizes.map((size) => <option key={size} value={size}>{size}</option>)}
+                    </select>
+                    <p className="text-xs text-muted-foreground">The linked standard size takes precedence when one is selected.</p>
                   </div>
                   <div className="grid gap-2 md:col-span-2">
                     <Label htmlFor={`edit-description-${item.id}`}>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { CreateOrderForm } from "@/components/orders/create-order-form";
 import { CustomerPicker } from "@/components/orders/customer-picker";
 import { OrderGstFields } from "@/components/orders/order-gst-fields";
@@ -18,6 +18,7 @@ const searchCatalogue: CatalogueSearch = async (query) => {
 
 export default function ManualPreview() {
   const [receipt, setReceipt] = useState("");
+  const recoveredRequest = useRef<FormData | null>(null);
   const date = "2026-12-01";
   const customers = [{ id: id(5), name: "Fictional buyer", phone: "+919876543210" }];
   const itemTypes = [
@@ -43,6 +44,13 @@ export default function ManualPreview() {
         await new Promise((resolve) => setTimeout(resolve, 700));
         if (data.get("referenceOrderId") === "RETRY") return { ok: false, message: "Fictional server validation error", reviewOrders: false };
         if (data.get("referenceOrderId") === "UNCERTAIN") return { ok: false, message: "Could not confirm the fictional order", reviewOrders: true };
+        if (data.get("referenceOrderId") === "LOST-SAVE") {
+          if (!recoveredRequest.current) {
+            recoveredRequest.current = data;
+            throw new Error("Fictional response lost after save");
+          }
+          if (recoveredRequest.current !== data || !data.get("requestId")) throw new Error("A retry must preserve the original order submission");
+        }
         setReceipt(JSON.stringify([...data.entries()].map(([key, value]) =>
           [key, typeof value === "string" ? value : `${value.name}:${value.type}:${value.size}`])));
         return { ok: true, message: null, reviewOrders: false };

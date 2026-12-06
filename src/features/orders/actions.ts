@@ -1,6 +1,6 @@
 "use server";
 
-import { randomBytes, randomUUID } from "crypto";
+import { createHash, randomBytes } from "crypto";
 import { revalidatePath } from "next/cache";
 import { redirect, unstable_rethrow } from "next/navigation";
 import { z } from "zod";
@@ -8,7 +8,6 @@ import { z } from "zod";
 import { assertPermission } from "@/lib/permissions/roles";
 import { createSupabaseServiceRoleClient } from "@/lib/supabase/server";
 import { requireTenantContext } from "@/lib/tenant/context";
-import { createWorkflowInstanceForOrderItem } from "@/features/production/instances";
 import { allocateOrderDiscount, calculateOrderTotals, discountAmount as resolveDiscount, readDiscount, validDiscount } from "@/features/orders/totals";
 import { orderReferenceImages, referenceImagesError } from "@/features/orders/reference-images";
 import { garmentSizes } from "./garment-sizes";
@@ -21,6 +20,7 @@ export type FormActionState = {
 
 export type CreateOrderFormState = FormActionState & {
   reviewOrders: boolean;
+  retryOrder?: boolean;
 };
 
 const optionalText = z
@@ -43,6 +43,8 @@ const initialPaymentDetailsSchema = z.object({
 
 class InvalidInitialPayment extends Error {}
 class InvalidOrderInput extends Error {}
+class OrderRequestConflict extends Error {}
+const orderCreationResult = z.object({ order_id: z.string().uuid(), item_ids: z.array(z.string().uuid()), replayed: z.boolean().default(true) });
 
 const createOrderSchema = z.object({
   referenceOrderId: optionalText,
@@ -109,6 +111,7 @@ const updateOrderItemSchema = z.object({
   deliveryTypeOverride: deliveryTypeSchema.nullable(),
   customerMeasurementId: z.string().uuid().nullable(),
   standardSizeId: z.string().uuid().nullable(),
+  garmentSize: z.enum(garmentSizes).nullable().optional(),
   notes: optionalText
 });
 
@@ -290,6 +293,7 @@ function createTrackingToken() {
 
 export async function createOrderAction(formData: FormData) {
   const context = await getAuthorizedOrderContext();
+  const requestId = z.string().uuid().parse(formData.get("requestId"));
   const parsed = createOrderSchema.parse({
     referenceOrderId: formData.get("referenceOrderId") ?? "",
     source: formData.get("source") || "walk_in",
@@ -327,7 +331,7 @@ export async function createOrderAction(formData: FormData) {
     throw new InvalidOrderInput("The order discount cannot exceed the subtotal after item discounts.");
   const orderDiscount = resolveDiscount(merchandiseTotal, orderDiscountInput.value, orderDiscountInput.mode);
   const discountShares = allocateOrderDiscount(lineBalances, orderDiscount);
-  const { subtotal, discountAmount, gstAmount, taxableAmount, totalAmount, amountPaid } = calculateOrderTotals({
+  const { subtotal, totalAmount, amountPaid } = calculateOrderTotals({
     items: parsed.items,
     orderDiscount,
     gstRate: parsed.orderGstRate,
@@ -341,6 +345,22 @@ export async function createOrderAction(formData: FormData) {
   }
 
   const supabase = createSupabaseServiceRoleClient();
+  const actor = context.membership.clerk_user_id;
+  const files = await Promise.all([...imagesByRow].map(async ([row, images]) => [row, await Promise.all(images.map(async (image) => ({
+    name: image.name, type: image.type, digest: createHash("sha256").update(Buffer.from(await image.arrayBuffer())).digest("hex"),
+  })))]));
+  const requestHash = createHash("sha256").update(JSON.stringify({ parsed, payment, files })).digest("hex");
+  const saved = await supabase.from("command_idempotency").select("request_hash, result_json, status")
+    .eq("tenant_id", context.tenant.id).eq("command_type", "CreateBoutiqueOrder").eq("idempotency_key", `${actor}:${requestId}`).maybeSingle();
+  if (saved.error) throw new Error("Unable to check the order request.");
+  if (saved.data) {
+    if (saved.data.request_hash !== requestHash) throw new OrderRequestConflict();
+    if (saved.data.status !== "completed") throw new Error("Order request is still processing.");
+    const order = orderCreationResult.parse(saved.data.result_json);
+    await revalidateOrderSurfaces(order.order_id);
+    revalidatePath("/finance");
+    redirect(`/orders/${order.order_id}${files.some(([, images]) => images.length) ? "?referenceUpload=review" : ""}`);
+  }
   if (parsed.items.some((item) => item.garmentSize)) {
     const sizes = await supabase.from("order_items").select("garment_size").eq("tenant_id", context.tenant.id).limit(1);
     if (sizes.error) throw new InvalidOrderInput("Garment sizes require the order details database update.");
@@ -517,125 +537,96 @@ export async function createOrderAction(formData: FormData) {
     }
   }
 
-  const { data: order, error: orderError } = await supabase
-    .from("orders")
-    .insert({
-      tenant_id: context.tenant.id,
+  const result = await supabase.rpc("create_boutique_order", {
+    p_tenant_id: context.tenant.id,
+    p_actor_id: actor,
+    p_request_id: requestId,
+    p_request_hash: requestHash,
+    p_order: {
       reference_order_id: parsed.referenceOrderId,
-      source: parsed.source as OrderSource,
-      ...(parsed.sourceOther ? { source_other: parsed.sourceOther } : {}),
+      source: parsed.source,
+      source_other: parsed.sourceOther || null,
       customer_id: parsed.customerId,
       order_date: parsed.orderDate,
       promised_delivery_date: parsed.promisedDeliveryDate,
-      delivery_type: parsed.deliveryType as DeliveryType,
+      delivery_type: parsed.deliveryType,
       delivery_address: parsed.deliveryAddress,
-      subtotal,
-      discount_amount: discountAmount,
-      gst_treatment: parsed.orderGstTreatment as GstTreatment,
+      gst_treatment: parsed.orderGstTreatment,
       gst_rate: parsed.orderGstRate,
-      taxable_amount: taxableAmount,
-      gst_amount: gstAmount,
-      total_amount: totalAmount,
-      amount_paid: 0,
-      payment_status: "unpaid",
       notes: parsed.notes,
       tracking_token: createTrackingToken(),
-      created_by: context.membership.clerk_user_id,
-      updated_by: context.membership.clerk_user_id
-    })
-    .select("id")
-    .single();
-
-  if (orderError) {
-    throw new Error(`Unable to create order: ${orderError.message}`);
+    },
+    p_items: parsed.items.map((item, index) => {
+      const snapshot = item.catalogueId ? catalogue.get(item.catalogueId) : undefined;
+      return {
+        item_type_id: item.itemTypeId,
+        customer_measurement_id: item.customerMeasurementId,
+        standard_size_id: item.standardSizeId,
+        name: item.name,
+        description: item.description,
+        color: item.color,
+        quantity: item.quantity,
+        unit_price: item.unitPrice,
+        discount_amount: Math.round((item.discountAmount + discountShares[index]) * 100) / 100,
+        workflow_id: item.workflowId,
+        expected_completion_date: item.expectedCompletionDate,
+        delivery_type_override: item.deliveryTypeOverride,
+        notes: item.notes,
+        catalogue_snapshot: snapshot ?? null,
+        garment_size: item.garmentSize,
+      };
+    }),
+    p_payment: payment && {
+      amount: amountPaid, mode_id: payment.initialPaymentModeId,
+      date: payment.initialPaymentDate ?? parsed.orderDate,
+      reference: payment.initialPaymentReference, notes: payment.initialPaymentNotes,
+    },
+  });
+  if (result.error) {
+    const code = result.error.message;
+    if (result.error.code === "PGRST202") throw new InvalidOrderInput("Order creation requires the latest database update. Contact your administrator.");
+    if (code === "IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST") throw new OrderRequestConflict();
+    if (code === "ORDER_CUSTOMER_NOT_FOUND") throw new InvalidOrderInput("Select a currently available customer.");
+    if (code === "CREATE_ORDER_FORBIDDEN") throw new InvalidOrderInput("Your role cannot create orders.");
+    if (code === "PAYMENT_MODE_NOT_FOUND") throw new InvalidInitialPayment("Choose an active payment method or leave it unspecified.");
+    if (code === "PAYMENT_EXCEEDS_ORDER_TOTAL" || code === "ORDER_FULLY_PAID") {
+      throw new InvalidInitialPayment("Review the payment amount and order total.");
+    }
+    if (/^(ITEM_TYPE_NOT_FOUND|WORKFLOW_NOT_FOUND|WORKFLOW_ITEM_TYPE_MISMATCH|WORKFLOW_HAS_NO_ACTIVE_STAGES|WORKFLOW_STAGE_REFERENCE_INVALID|MEASUREMENT_NOT_FOUND|MEASUREMENT_CUSTOMER_MISMATCH|MEASUREMENT_ITEM_TYPE_MISMATCH|STANDARD_SIZE_NOT_FOUND|STANDARD_SIZE_ITEM_TYPE_MISMATCH)$/.test(code)) {
+      throw new InvalidOrderInput(getAddItemsErrorMessage(new Error(code)));
+    }
+    throw new Error("Unable to confirm the order save.");
   }
-
-  const uploadsById = new Map<string, File[]>();
-  const { data: orderItems, error: itemsError } = await supabase
-    .from("order_items")
-    .insert(
-      parsed.items.map((item, index) => {
-        const files = imagesByRow.get(item.rowId) ?? [];
-        const id = files.length ? randomUUID() : undefined;
-        if (id) uploadsById.set(id, files);
-        const snapshot = item.catalogueId ? catalogue.get(item.catalogueId) : undefined;
-        const effectiveDiscount = Math.round((item.discountAmount + discountShares[index]) * 100) / 100;
-        return {
-          ...(id ? { id } : {}),
-          ...(snapshot ? { catalogue_snapshot: snapshot } : {}),
-          ...(item.garmentSize ? { garment_size: item.garmentSize } : {}),
-          tenant_id: context.tenant.id,
-          order_id: order.id,
-          item_type_id: item.itemTypeId,
-          customer_measurement_id: item.customerMeasurementId,
-          standard_size_id: item.standardSizeId,
-          name: item.name,
-          description: item.description,
-          color: item.color,
-          quantity: item.quantity,
-          unit_price: item.unitPrice,
-          discount_amount: effectiveDiscount,
-          final_price: Math.round(Math.max(item.quantity * item.unitPrice - effectiveDiscount, 0) * 100) / 100,
-          workflow_id: item.workflowId,
-          expected_completion_date: item.expectedCompletionDate,
-          delivery_type_override: item.deliveryTypeOverride as DeliveryType | null,
-          notes: item.notes,
-          created_by: context.membership.clerk_user_id,
-          updated_by: context.membership.clerk_user_id
-        };
-      }), { defaultToNull: false }
-    )
-    .select("*");
-
-  if (itemsError) {
-    throw new Error(`Order created, but item creation failed: ${itemsError.message}`);
-  }
-
-  for (const orderItem of orderItems ?? []) {
-    await createWorkflowInstanceForOrderItem(orderItem, context.membership.clerk_user_id);
-  }
-
-  let paymentNeedsReview = false;
-  if (payment) {
-    const { error: paymentError } = await supabase.rpc("record_order_payment", {
-      p_tenant_id: context.tenant.id,
-      p_order_id: order.id,
-      p_amount: amountPaid,
-      p_payment_mode_id: payment.initialPaymentModeId,
-      p_payment_date: payment.initialPaymentDate ?? parsed.orderDate,
-      p_reference_number: payment.initialPaymentReference,
-      p_notes: payment.initialPaymentNotes,
-      p_actor_id: context.membership.clerk_user_id,
-    });
-    paymentNeedsReview = Boolean(paymentError);
-  }
-
+  const order = orderCreationResult.parse(result.data);
   let uploadFailed = false;
-  if (uploadsById.size) {
-    const { createAttachmentAction } = await import("@/features/attachments/actions");
-    for (const [itemId, files] of uploadsById) {
-      for (const file of files) {
-        const upload = new FormData();
-        upload.set("entityType", "order_item");
-        upload.set("entityId", itemId);
-        upload.set("file", file);
-        try {
-          await createAttachmentAction(upload);
-        } catch {
-          uploadFailed = true;
+  if (!order.replayed && files.some(([, images]) => images.length)) {
+    try {
+      const { createAttachmentAction } = await import("@/features/attachments/actions");
+      for (const [index, item] of parsed.items.entries()) {
+        for (const file of imagesByRow.get(item.rowId) ?? []) {
+          const upload = new FormData();
+          upload.set("entityType", "order_item");
+          upload.set("entityId", order.item_ids[index]);
+          upload.set("file", file);
+          try {
+            await createAttachmentAction(upload);
+          } catch {
+            uploadFailed = true;
+          }
         }
       }
+    } catch {
+      uploadFailed = true;
     }
   }
-  await revalidateOrderSurfaces(order.id);
+  await revalidateOrderSurfaces(order.order_id);
   revalidatePath("/finance");
-  const notices = new URLSearchParams();
-  if (paymentNeedsReview) notices.set("paymentSave", "review");
-  if (uploadFailed) notices.set("referenceUpload", "partial");
-  redirect(`/orders/${order.id}${notices.size ? `?${notices}` : ""}`);
+  const uploadNotice = uploadFailed ? "?referenceUpload=partial"
+    : order.replayed && files.some(([, images]) => images.length) ? "?referenceUpload=review" : "";
+  redirect(`/orders/${order.order_id}${uploadNotice}`);
 }
 
-/** Recoverable validation stays inline; ambiguous persistence must be reconciled before another create. */
+/** Validation can be edited. An uncertain response can retry the original request. */
 export async function createOrderFormAction(
   _previousState: CreateOrderFormState,
   formData: FormData,
@@ -665,11 +656,13 @@ export async function createOrderFormAction(
     if (error instanceof InvalidInitialPayment || error instanceof InvalidOrderInput) {
       return { ok: false, message: error.message, reviewOrders: false };
     }
+    if (error instanceof OrderRequestConflict) {
+      return { ok: false, message: "This save request already belongs to a different order submission. Check the order list before trying again.", reviewOrders: true };
+    }
     if (error instanceof Error && error.message === "Permission denied: orders:manage") {
       return { ok: false, message: "Your role cannot create orders. Ask an owner or manager to create this order.", reviewOrders: false };
     }
-    // Creation currently spans several writes. A failed response may follow a saved order.
-    return { ok: false, message: "Order creation could not be confirmed. Check the order list before trying again; if the order is there, open it instead of creating another.", reviewOrders: true };
+    return { ok: false, message: "The save could not be confirmed. Retry the same order to finish saving it or recover the existing order.", reviewOrders: true, retryOrder: true };
   }
 }
 
@@ -815,6 +808,7 @@ export async function updateOrderItemAction(formData: FormData) {
     deliveryTypeOverride: deliveryOverrideValue,
     customerMeasurementId: fitReference.customerMeasurementId,
     standardSizeId: fitReference.standardSizeId,
+    garmentSize: formData.has("garmentSize") ? formData.get("garmentSize") || null : undefined,
     notes: formData.get("notes")
   });
 
@@ -906,6 +900,7 @@ export async function updateOrderItemAction(formData: FormData) {
       delivery_type_override: parsed.deliveryTypeOverride as DeliveryType | null,
       customer_measurement_id: parsed.customerMeasurementId,
       standard_size_id: parsed.standardSizeId,
+      ...(parsed.garmentSize !== undefined ? { garment_size: parsed.garmentSize } : {}),
       notes: parsed.notes,
       updated_by: context.membership.clerk_user_id
     })

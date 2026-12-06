@@ -78,23 +78,25 @@ export async function getPackingSlip(id: string): Promise<PackingSlip> {
   if (parent.error) throw new Error("Unable to load packing slip.");
   if (!parent.data) notFound();
   const order = parent.data;
-  const [customer, items, sizes, retained] = await Promise.all([
+  const [customer, items, retained] = await Promise.all([
     db.from("customers").select("name, phone").eq("tenant_id", tenant.id)
       .eq("id", order.customer_id).is("deleted_at", null).maybeSingle(),
     // Select the row so orders can still print before the additive catalogue column is installed.
     db.from("order_items").select("*").eq("tenant_id", tenant.id)
       .eq("order_id", id).is("deleted_at", null).neq("item_status", "cancelled").order("created_at").order("id"),
-    db.from("item_type_standard_sizes").select("id, size_label").eq("tenant_id", tenant.id),
     order.source === "shopify" ? getRetainedShopifyBusinessOrder(id) : null,
   ]);
+  if (customer.error || items.error) throw new Error("Unable to load packing slip items.");
   const source = retained?.availability === "available" ? retained : null;
-  const links = source
-    ? await db.from("shopify_order_item_links").select("order_item_id, line_gid").eq("tenant_id", tenant.id).eq("order_id", id)
-    : null;
-  if (customer.error || items.error || sizes.error || links?.error) throw new Error("Unable to load packing slip items.");
+  const sizeIds = [...new Set((items.data ?? []).flatMap((item) => item.standard_size_id ? [item.standard_size_id] : []))];
+  const [links, sizes] = await Promise.all([
+    source ? db.from("shopify_order_item_links").select("order_item_id, line_gid").eq("tenant_id", tenant.id).eq("order_id", id) : null,
+    sizeIds.length ? db.from("item_type_standard_sizes").select("id, size_label").eq("tenant_id", tenant.id).in("id", sizeIds) : null,
+  ]);
+  if (sizes?.error || links?.error) throw new Error("Unable to load packing slip items.");
   const sourceLines = new Map(source?.lines.map((line) => [line.id, line]));
   const sourceIdByItem = new Map(links?.data?.map((link) => [link.order_item_id, link.line_gid]));
-  const sizeById = new Map((sizes.data ?? []).map((size) => [size.id, size.size_label]));
+  const sizeById = new Map((sizes?.data ?? []).map((size) => [size.id, size.size_label]));
   const byDelivery = new Map<DeliveryType | null, PackingGroup>();
   for (const item of items.data ?? []) {
     const method = item.delivery_type_override ?? order.delivery_type;
@@ -112,7 +114,7 @@ export async function getPackingSlip(id: string): Promise<PackingSlip> {
     };
     group.items.push({
       id: item.id, name: item.name, quantity: item.quantity,
-      variant: item.garment_size ?? (item.standard_size_id ? sizeById.get(item.standard_size_id) : null) ?? catalog?.variant ?? matchingSource?.variant ?? null,
+      variant: (item.standard_size_id ? sizeById.get(item.standard_size_id) : null) ?? item.garment_size ?? catalog?.variant ?? matchingSource?.variant ?? null,
       image: catalog?.image ?? null,
     });
     byDelivery.set(method, group);

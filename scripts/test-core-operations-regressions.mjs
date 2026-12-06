@@ -7,7 +7,7 @@ import * as jsx from 'react/jsx-runtime';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ts from 'typescript';
 import {z} from 'zod';
-import {randomBytes,randomUUID} from 'node:crypto';
+import {createHash,randomBytes,randomUUID} from 'node:crypto';
 const root=process.cwd();
 function load(path,imports){
  const code=ts.transpileModule(readFileSync(root+'/'+path,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
@@ -81,22 +81,14 @@ test('main dashboard exposes delivered products and finished production awaiting
 const ids={tenant:'10000000-0000-4000-8000-000000000001',customer:'10000000-0000-4000-8000-000000000002',type:'10000000-0000-4000-8000-000000000003',workflow:'10000000-0000-4000-8000-000000000004',order:'10000000-0000-4000-8000-000000000005',upi:'10000000-0000-4000-8000-000000000006',foreignMode:'10000000-0000-4000-8000-000000000007'};
 function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=false, failUpload=false, workflowItemType=ids.type, disabledConfig=null}={}){
  const writes=[],reads=[],workflowItems=[],cachePaths=[],uploads=[];
+ const totals=load('src/features/orders/totals.ts',{});
+ let stored=null;
  class Query{
-  constructor(table){this.table=table;this.operation='read';}
+  constructor(table){this.table=table;}
   select(columns){this.columns=columns;return this;}eq(field,value){if(field==='id')this.id=value;return this;}in(){return this;}is(){return this;}limit(){return this;}
-  insert(value,options){this.operation='insert';this.value=value;this.options=options;return this;}
   result(single=false){
-   if(this.operation==='insert'){
-    writes.push({table:this.table,value:JSON.parse(JSON.stringify(this.value))});
-    if(this.table===failTable)return {data:null,error:{message:'PRIVATE_DATABASE_DETAIL_FIXTURE'}};
-    if(this.table==='orders')return {data:{id:ids.order},error:null};
-    if(this.table==='order_items'){
-     if(this.value.some(row=>row.id)&&this.value.some(row=>!row.id))assert.equal(this.options?.defaultToNull,false);
-     return {data:this.value.map((row,index)=>({...row,id:row.id??`20000000-0000-4000-8000-${String(index+1).padStart(12,'0')}`})),error:null};
-    }
-    return {data:null,error:null};
-   }
    reads.push(this.table);
+   if(this.table==='command_idempotency')return {data:stored,error:null};
    if(this.columns==='catalogue_snapshot'&&missingColumn)return {data:null,error:{message:'column unavailable'}};
    if(this.table==='payment_modes')return {data:this.id===ids.upi?{id:ids.upi}:null,error:null};
    if(this.table===disabledConfig)return {data:[],error:null};
@@ -110,23 +102,35 @@ function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=fa
  }
  const permissions=load('src/lib/permissions/roles.ts',{});
  const actions=load('src/features/orders/actions.ts',{
-  crypto:{randomBytes,randomUUID},'next/cache':{revalidatePath:path=>cachePaths.push(path)},
+  crypto:{createHash,randomBytes,randomUUID},'next/cache':{revalidatePath:path=>cachePaths.push(path)},
   'next/navigation':{redirect(path){const e=Error('redirect');e.digest='NEXT_REDIRECT';e.path=path;throw e;},unstable_rethrow(e){if(e?.digest==='NEXT_REDIRECT')throw e;}},
   zod:{z},'@/lib/permissions/roles':permissions,
   '@/lib/supabase/server':{createSupabaseServiceRoleClient:()=>({from:table=>new Query(table),async rpc(name,args){
-   assert.equal(name,'record_order_payment');
-   const order=writes.find(write=>write.table==='orders').value;
-   assert.equal(order.amount_paid,0);
-   assert.equal(order.payment_status,'unpaid');
+   assert.equal(name,'create_boutique_order');
+   assert.equal(args.p_tenant_id,ids.tenant);
+   assert.match(args.p_request_hash,/^[0-9a-f]{64}$/);
+   if(failTable==='orders'||failTable==='order_items')return {error:{message:'PRIVATE_DATABASE_DETAIL_FIXTURE'}};
    if(failTable==='order_payments')return {error:{message:'PRIVATE_DATABASE_DETAIL_FIXTURE'}};
-   writes.push({table:'order_payments',value:Object.fromEntries(Object.entries(args).map(([key,value])=>[key.slice(2),value]))});
-   order.amount_paid=args.p_amount;
-   order.payment_status=args.p_amount===order.total_amount?'paid':'partially_paid';
-   return {error:null};
+   const items=JSON.parse(JSON.stringify(args.p_items)).map((item,index)=>({...item,
+    id:`20000000-0000-4000-8000-${String(index+1).padStart(12,'0')}`,
+    final_price:Math.round((item.unit_price*item.quantity-item.discount_amount)*100)/100,
+   }));
+   const sums=totals.calculateOrderTotals({items:items.map(item=>({unitPrice:item.unit_price,quantity:item.quantity,discountAmount:item.discount_amount})),
+    gstRate:args.p_order.gst_rate,gstTreatment:args.p_order.gst_treatment,payment:args.p_payment?.amount??0});
+   const order={...args.p_order,subtotal:sums.subtotal,discount_amount:sums.discountAmount,gst_amount:sums.gstAmount,total_amount:sums.totalAmount,
+    amount_paid:sums.amountPaid,payment_status:!sums.amountPaid?'unpaid':sums.amountPaid===sums.totalAmount?'paid':'partially_paid'};
+   writes.push({table:'orders',value:order},{table:'order_items',value:items});
+   const itemIds=items.map(item=>item.id);
+   workflowItems.push(...itemIds);
+   if(args.p_payment)writes.push({table:'order_payments',value:{amount:args.p_payment.amount,order_id:ids.order,tenant_id:ids.tenant,
+    payment_mode_id:args.p_payment.mode_id,payment_date:args.p_payment.date,reference_number:args.p_payment.reference,notes:args.p_payment.notes}});
+   stored={request_hash:args.p_request_hash,status:'completed',result_json:{order_id:ids.order,item_ids:itemIds}};
+   if(failTable==='lost-response')return {error:{message:'PRIVATE_DATABASE_DETAIL_FIXTURE'}};
+   return {data:{...stored.result_json,replayed:false},error:null};
   }})},
   '@/lib/tenant/context':{requireTenantContext:async()=>({tenant:{id:ids.tenant},membership:{role,clerk_user_id:'fixture-operator'}})},
   '@/features/production/instances':{createWorkflowInstanceForOrderItem:async(item)=>{workflowItems.push(item.id);return 'fixture-instance';}},
-  '@/features/orders/totals':load('src/features/orders/totals.ts',{}),
+  '@/features/orders/totals':totals,
   '@/features/orders/reference-images':load('src/features/orders/reference-images.ts',{}),
   './garment-sizes':load('src/features/orders/garment-sizes.ts',{}),
   './shopify-catalogue':{verifyOrderCatalogueSelection:async(_context,variantIds)=>new Map(variantIds.filter(id=>id===catalogue?.id).map(id=>[id,catalogue]))},
@@ -139,6 +143,7 @@ function orderHarness(role='manager',failTable=null,{catalogue, missingColumn=fa
 }
 function orderForm(){
  const f=new FormData();
+ f.set('requestId',randomUUID());
  for(const [key,value] of Object.entries({referenceOrderId:'',source:'walk_in',customerId:ids.customer,orderDate:'2026-11-06',promisedDeliveryDate:'',deliveryType:'store_pickup',deliveryAddress:'',orderGstTreatment:'not_applicable',orderGstRate:'0',notes:'',initialPaymentAmount:'0',initialPaymentModeId:'',initialPaymentDate:'2026-11-06',initialPaymentReference:'',initialPaymentNotes:''}))f.set(key,value);
  for(const [row,name,color] of [['row_1','White shirt','White'],['row_2','Black shirt','Black']]){
   f.append('itemRowId',row);for(const [field,value] of Object.entries({itemName:name,itemTypeId:ids.type,workflowId:ids.workflow,itemColor:color,itemQuantity:'1',itemUnitPrice:'100',itemDiscountAmount:'0'}))f.set(`${field}_${row}`,value);
@@ -202,7 +207,7 @@ test('Other requires a descriptive source, garment sizes are checked, and a stal
   assert.equal(state.ok,false); assert.equal(h.writes.length,0);
  }
  const form=formWithoutPayment(); form.set('sourceOther','stale detail');
- assert.ok(!Object.hasOwn(await createFromForm(orderHarness(),form),'source_other'));
+ assert.equal((await createFromForm(orderHarness(),form)).source_other,null);
 });
 
 test('missing catalogue migration, unavailable variants and invalid uploads fail before writes',async()=>{
@@ -361,22 +366,39 @@ test('new orders invalidate the production and main-dashboard views as well as t
  const h=orderHarness();await assert.rejects(()=>h.actions.createOrderAction(orderForm()),e=>e.digest==='NEXT_REDIRECT');
  for(const path of ['/orders','/production','/dashboard'])assert.ok(h.cachePaths.includes(path),`Missing invalidation for ${path}`);
 });
-test('uncertain or partial order saves require reconciliation and never expose database details',async()=>{
+test('failed order writes leave no partial records and offer a safe retry without exposing database details',async()=>{
  for(const table of ['orders','order_items']){
   const h=orderHarness('manager',table);
   const state=await h.actions.createOrderFormAction(emptyOrderState,formWithoutPayment());
-  assert.equal(state.ok,false);assert.equal(state.reviewOrders,true);assert.match(state.message,/check the order list/i);assert.ok(!state.message.includes('PRIVATE_DATABASE_DETAIL_FIXTURE'));
+  assert.equal(state.ok,false);assert.equal(state.retryOrder,true);assert.match(state.message,/retry the same order/i);assert.ok(!state.message.includes('PRIVATE_DATABASE_DETAIL_FIXTURE'));
+  assert.equal(h.writes.length,0);
  }
 });
 
-test('a failed initial payment leaves an unpaid order and takes staff to payment history for review',async()=>{
+test('a failed initial payment leaves no order, workflows or receipt',async()=>{
  const h=orderHarness('manager','order_payments');
  const form=formWithoutPayment(); form.set('initialPaymentAmount','25');
- await assert.rejects(()=>h.actions.createOrderFormAction(emptyOrderState,form),error=>
-  error.digest==='NEXT_REDIRECT'&&error.path===`/orders/${ids.order}?paymentSave=review`);
- assert.deepEqual(h.writes.map(write=>write.table),['orders','order_items']);
- assert.equal(h.writes[0].value.payment_status,'unpaid');
- assert.ok(h.cachePaths.includes('/finance'));
+ const state=await h.actions.createOrderFormAction(emptyOrderState,form);
+ assert.equal(state.retryOrder,true);
+ assert.deepEqual(h.writes,[]);
+ assert.deepEqual(h.workflowItems,[]);
+});
+
+test('retry after a lost response recovers the same order, never repeats its receipt, and detects changed input',async()=>{
+ const h=orderHarness('manager','lost-response');const form=formWithoutPayment();
+ form.set('initialPaymentAmount','25');
+ form.set('itemImages_row_2',new Blob(['image bytes'],{type:'image/png'}),'fixture.png');
+ const first=await h.actions.createOrderFormAction(emptyOrderState,form);
+ assert.equal(first.retryOrder,true);
+ await assert.rejects(()=>h.actions.createOrderFormAction(first,form),error=>
+  error.digest==='NEXT_REDIRECT'&&error.path===`/orders/${ids.order}?referenceUpload=review`);
+ assert.deepEqual(h.writes.map(write=>write.table),['orders','order_items','order_payments']);
+ assert.equal(h.workflowItems.length,2);
+ assert.equal(h.uploads.length,0);
+ form.set('initialPaymentAmount','26');
+ const changed=await h.actions.createOrderFormAction(first,form);
+ assert.equal(changed.retryOrder,undefined);assert.equal(changed.reviewOrders,true);
+ assert.equal(h.writes.length,3);
 });
 
 test('order creation rejects invalid dates, oversized quantities and unavailable or mismatched workflow configuration before writing',async()=>{
@@ -390,6 +412,32 @@ test('order creation rejects invalid dates, oversized quantities and unavailable
   const state=await h.actions.createOrderFormAction(emptyOrderState,formWithoutPayment());
   assert.equal(state.reviewOrders,false); assert.match(state.message,/garment type|workflow/); assert.equal(h.writes.length,0);
  }
+});
+
+test('packing slip uses the corrected linked standard size and falls back to a standalone garment size',async()=>{
+ const queried=[];
+ const dbRows={
+  operational_orders:{id:ids.order,customer_id:ids.customer,source:'walk_in',delivery_type:'store_pickup'},
+  customers:{name:'Fixture buyer'},
+  order_items:[{id:'a',name:'Corrected',quantity:1,standard_size_id:'size',garment_size:'S'},
+   {id:'b',name:'Unlinked',quantity:1,standard_size_id:null,garment_size:'2XL'}],
+  item_type_standard_sizes:[{id:'size',size_label:'XL'}],
+ };
+ const {getPackingSlip}=load('src/features/orders/packing-slip.ts',{
+  'server-only':{},zod:{z},'next/navigation':{notFound(){throw Error('Not found');}},
+  '@/lib/tenant/context':{requireTenantContext:async()=>({tenant:{id:ids.tenant,store_name:'Fixture boutique'},membership:{role:'manager'}})},
+  '@/lib/permissions/roles':{hasPermission:role=>role==='manager'},
+  '@/lib/supabase/server':{createSupabaseServiceRoleClient:()=>({from(table){
+   return {select(){return this;},eq(field,value){queried.push([table,field,value]);return this;},is(){return this;},
+    in(field,value){queried.push([table,field,Array.from(value)]);return this;},neq(){return this;},order(){return this;},
+    maybeSingle(){return Promise.resolve({data:dbRows[table]});},then(resolve){return Promise.resolve({data:dbRows[table]}).then(resolve);}};
+  }})},
+  '@/integrations/shopify/image-reference':{safeShopifyImageUrl:()=>null},'./catalogue-contract':{catalogueSnapshot:()=>null},
+  './delivery-date':{},'./shopify-imported':{getImportedShopifyOrders:async()=>[]},
+ });
+ const slip=await getPackingSlip(ids.order);
+ assert.deepEqual(Array.from(slip.groups[0].items,item=>item.variant),['XL','2XL']);
+ assert.ok(queried.some(([table,field,value])=>table==='item_type_standard_sizes'&&field==='id'&&value.includes('size')));
 });
 
 function pageQueryHarness(fixtures = {}) {
